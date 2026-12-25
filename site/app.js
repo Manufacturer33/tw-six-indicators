@@ -205,20 +205,58 @@
 
   function renderTrajectorySvg(history) {
     if (!history || !history.length) return "";
-    const W = 760, H = 212;
-    const padL = 42, padR = 66, padT = 34, padB = 44;
-    const yMin = 0, yMax = 4.5;
+    const W = 760, H = 256;
+    const padL = 44, padR = 68, padT = 36, padB = 44;
+    const vals = history.map((h) => h.avg_score).filter((v) => v !== null && v !== undefined);
+    let yMin = 0, yMax = 4.2;
+    if (vals.length) {
+      const minV = Math.min(...vals);
+      const maxV = Math.max(...vals);
+      const nearGate = maxV >= 2.2 && minV <= 3.85;
+      const loRef = nearGate ? Math.min(minV, 3.0) : minV;
+      const hiRef = nearGate ? Math.max(maxV, 3.0) : maxV;
+      yMin = Math.max(0, Math.floor((loRef - 0.3) * 2) / 2);
+      yMax = Math.min(4.2, Math.ceil((hiRef + 0.3) * 2) / 2);
+      if (maxV >= 3.8) yMax = Math.max(yMax, 4.2);
+      if (yMax - yMin < 1.2) {
+        yMin = Math.max(0, Number((yMax - 1.2).toFixed(2)));
+        if (yMax - yMin < 1.2) {
+          yMax = Math.min(4.2, Number((yMin + 1.2).toFixed(2)));
+        }
+      }
+    }
+
     const innerW = W - padL - padR;
     const innerH = H - padT - padB;
     const yOf = (v) => padT + ((yMax - v) / (yMax - yMin)) * innerH;
     const xOf = (i) => history.length === 1 ? padL + innerW / 2 : padL + 16 + (i / (history.length - 1)) * (innerW - 32);
 
-    const gridLines = [0, 1, 2, 3, 4].map((gv) => {
+    const step = (yMax - yMin) <= 2.6 ? 0.5 : 1.0;
+    const tickSet = new Set();
+    const firstTick = Math.ceil((yMin - 1e-9) / step) * step;
+    const lastTick = Math.min(4.0, Math.floor((yMax + 1e-9) / step) * step);
+    for (let t = firstTick; t <= lastTick + 1e-9; t += step) {
+      tickSet.add(Number(t.toFixed(1)));
+    }
+    const gateInRange = 3.0 >= yMin - 1e-9 && 3.0 <= yMax + 1e-9;
+    if (gateInRange) tickSet.add(3.0);
+    const ticks = Array.from(tickSet).sort((a, b) => a - b);
+
+    const gridLines = ticks.map((gv) => {
       const y = yOf(gv).toFixed(1);
-      const isGate = gv === 3;
+      const isGate = Math.abs(gv - 3.0) < 1e-9;
       return `<line x1="${padL}" y1="${y}" x2="${W - padR + 4}" y2="${y}" stroke="${isGate ? "#0b684a" : "#e2e8f0"}" stroke-width="${isGate ? 1.3 : 1}" ${isGate ? 'stroke-dasharray="5,4"' : ""} />
               <text x="${padL - 8}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="${isGate ? "#0b684a" : "#7c8798"}" font-weight="${isGate ? 700 : 400}">${gv.toFixed(1)}</text>`;
     }).join("");
+
+    let gateLabel = "";
+    if (gateInRange) {
+      gateLabel = `<text x="${W - padR + 8}" y="${(yOf(3.0) + 4).toFixed(1)}" text-anchor="start" font-size="10" font-weight="600" fill="#0b684a">3.0 門檻</text>`;
+    } else if (3.0 > yMax) {
+      gateLabel = `<text x="${W - padR + 8}" y="${padT + 4}" text-anchor="start" font-size="10" font-weight="600" fill="#0b684a">3.0 門檻 ↑</text>`;
+    } else {
+      gateLabel = `<text x="${W - padR + 8}" y="${H - padB}" text-anchor="start" font-size="10" font-weight="600" fill="#0b684a">3.0 門檻 ↓</text>`;
+    }
 
     // Vertical quarter-release dividers & top pill badges
     const qDividers = [];
@@ -239,11 +277,15 @@
       .filter((p) => p.y !== null);
 
     const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const baseY = (H - padB).toFixed(1);
+    const areaD = pts.length >= 2
+      ? `${pathD} L${pts[pts.length - 1].x.toFixed(1)},${baseY} L${pts[0].x.toFixed(1)},${baseY} Z`
+      : "";
     const dots = pts.map((p) => {
       const col = p.h.avg_score >= 3.0 && !p.h.has_zero_item ? "#0b684a" : (p.h.has_zero_item ? "#b0202b" : "#14243b");
       const labelY = Math.max(padT + 10, p.y - 10);
       return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.6" fill="${col}" stroke="#fff" stroke-width="1.8" />
-              <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${col}">${p.h.avg_score.toFixed(2)}</text>`;
+              <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${col}" paint-order="stroke" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round">${p.h.avg_score.toFixed(2)}</text>`;
     }).join("");
 
     const xLabels = history.map((h, i) => {
@@ -256,9 +298,16 @@
     }).join("");
 
     return `<svg class="trajectory-chart" viewBox="0 0 ${W} ${H}" width="100%">
+      <defs>
+        <linearGradient id="trajAreaGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#14243b" stop-opacity="0.10" />
+          <stop offset="100%" stop-color="#14243b" stop-opacity="0.01" />
+        </linearGradient>
+      </defs>
       ${gridLines}
       ${qDividers.join("")}
-      <text x="${W - padR + 8}" y="${(yOf(3) + 4).toFixed(1)}" text-anchor="start" font-size="10" font-weight="600" fill="#0b684a">3.0 門檻</text>
+      ${gateLabel}
+      ${areaD ? `<path d="${areaD}" fill="url(#trajAreaGrad)" />` : ""}
       <path d="${pathD}" fill="none" stroke="#14243b" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
       ${dots}
       ${xLabels}

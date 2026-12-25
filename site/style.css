@@ -719,7 +719,7 @@ html, body {
 .trajectory-chart {
   width: 100%;
   height: auto;
-  max-height: 230px;
+  max-height: 275px;
   display: block;
 }
 
