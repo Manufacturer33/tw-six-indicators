@@ -1,0 +1,1387 @@
+(() => {
+  "use strict";
+
+  const INDICATOR_META = [
+    { key: "rev_yoy", short: "營收", name: "營收成長性（年增率）", periodNote: "近六期（1-2月已合併）" },
+    { key: "op_margin", short: "營益", name: "營業利益率", periodNote: "近四季單季合併" },
+    { key: "ni_yoy", short: "淨利", name: "稅後淨利年增率", periodNote: "近四季（含虧損防呆）" },
+    { key: "eps", short: "EPS", name: "累積 EPS", periodNote: "近四季合計（元）" },
+    { key: "inv_turnover", short: "存貨", name: "存貨周轉率", periodNote: "近四季單季（次）" },
+    { key: "fcf", short: "FCF", name: "自由現金流量", periodNote: "近六季（百萬元）" },
+  ];
+
+  const PRESETS = {
+    ai_leaders: ["2330", "2383", "3017", "3653", "2317", "2454"],
+    book_classics: ["2330", "2383", "3034", "8016", "2404", "2345"],
+  };
+
+  const LS_PK_KEY = "geju_pk_ids_v1";
+  const LS_WL_KEY = "geju_saved_watchlists_v1";
+
+  const state = {
+    meta: null,
+    activeTab: "health",
+    currentStockId: "2330",
+    pkIds: loadJson(LS_PK_KEY, ["2330", "2383", "3017", "3653", "2404"]),
+    savedWatchlists: loadJson(LS_WL_KEY, []),
+    ocrDraft: null,
+    market: {
+      subview: "stocks",
+      q: "",
+      industry: "",
+      investable_only: false,
+      strict_only: false,
+      exclude_construction: false,
+      exclude_ky: false,
+      exclude_exempt: false,
+      sort: "avg_score",
+      order: "desc",
+      page: 1,
+      page_size: 50,
+    },
+    acIndex: -1,
+    acResults: [],
+  };
+
+  function loadJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveJson(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch {}
+  }
+
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove("show"), 2400);
+  }
+
+  function gradeClass(g) {
+    if (!g || g === "不評分") return "grade-NA";
+    return `grade-${g}`;
+  }
+
+  function gradeBadge(g) {
+    const lbl = g || "—";
+    return `<span class="grade-pill ${gradeClass(g)}">${esc(lbl)}</span>`;
+  }
+
+  function fmtNum(v, digits = 2) {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+    return Number(v).toLocaleString("zh-TW", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+  }
+
+  function fmtPrice(v) {
+    if (v === null || v === undefined) return "—";
+    const n = Number(v);
+    if (n >= 1000) return n.toLocaleString("zh-TW", { maximumFractionDigits: 1 });
+    return n.toLocaleString("zh-TW", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+  }
+
+  function fmtDelta(d) {
+    if (d === null || d === undefined) return `<span class="delta-flat">—</span>`;
+    const n = Number(d);
+    if (n > 0) return `<span class="delta-up">+${n.toFixed(2)}</span>`;
+    if (n < 0) return `<span class="delta-down">${n.toFixed(2)}</span>`;
+    return `<span class="delta-flat">0.00</span>`;
+  }
+
+  function updatePkBadge() {
+    document.getElementById("nav-pk-count").textContent = String(state.pkIds.length);
+  }
+
+  function switchTab(tabName) {
+    state.activeTab = tabName;
+    document.querySelectorAll(".nav-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tabName);
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `panel-${tabName}`);
+    });
+    if (tabName === "pk") {
+      loadPkComparison();
+    } else if (tabName === "market") {
+      loadMarketTable();
+    }
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  function addToPk(stockId, quiet = false) {
+    const sid = String(stockId).trim();
+    if (!sid) return;
+    if (!state.pkIds.includes(sid)) {
+      state.pkIds.push(sid);
+      saveJson(LS_PK_KEY, state.pkIds);
+      updatePkBadge();
+      if (!quiet) showToast(`已將 ${sid} 加入 PK 清單`);
+    } else if (!quiet) {
+      showToast(`${sid} 已在 PK 清單中`);
+    }
+  }
+
+  function removeFromPk(stockId) {
+    state.pkIds = state.pkIds.filter((id) => id !== stockId);
+    saveJson(LS_PK_KEY, state.pkIds);
+    updatePkBadge();
+    loadPkComparison();
+  }
+
+  // ==================== SVG Mini Charts ====================
+  function renderMiniBarSvg(values, labels, unit = "", highlightLast = true) {
+    const clean = values.map((v) => (v === null || v === undefined ? null : Number(v)));
+    const valid = clean.filter((v) => v !== null);
+    if (!valid.length) return `<div class="mini-chart" style="display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--text-light);">無數值資料</div>`;
+    const W = 280;
+    const H = 68;
+    const padL = 6, padR = 6, padT = 14, padB = 18;
+    const minV = Math.min(0, ...valid);
+    const maxV = Math.max(0, ...valid);
+    const span = (maxV - minV) || 1;
+    const zeroY = padT + (maxV / span) * (H - padT - padB);
+    const slotW = (W - padL - padR) / clean.length;
+    const barW = Math.min(28, slotW * 0.62);
+
+    const bars = clean.map((v, i) => {
+      const cx = padL + slotW * i + slotW / 2;
+      const lbl = labels[i] ? String(labels[i]).replace(/^20\d{2}\//, "").replace(/^20(\d{2})Q/, "$1Q") : "";
+      let rect = "";
+      let valTxt = "";
+      if (v !== null) {
+        const yVal = padT + ((maxV - v) / span) * (H - padT - padB);
+        const yTop = Math.min(zeroY, yVal);
+        const bh = Math.max(2, Math.abs(zeroY - yVal));
+        const isPos = v >= 0;
+        const isLast = i === clean.length - 1 && highlightLast;
+        const fill = isPos ? (isLast ? "#0b684a" : "#6ca694") : (isLast ? "#b0202b" : "#df8b90");
+        rect = `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${fill}" />`;
+        const disp = Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1));
+        const ty = isPos ? Math.max(9, yTop - 2) : Math.min(H - 12, yTop + bh + 9);
+        valTxt = `<text x="${cx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" font-size="9" fill="#475569" font-family="system-ui">${disp}${unit}</text>`;
+      }
+      const xLbl = `<text x="${cx.toFixed(1)}" y="${H - 3}" text-anchor="middle" font-size="9" fill="#7c8798" font-family="system-ui">${esc(lbl)}</text>`;
+      return rect + valTxt + xLbl;
+    }).join("");
+
+    return `<div class="mini-chart"><svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">
+      <line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${W - padR}" y2="${zeroY.toFixed(1)}" stroke="#cbd5e1" stroke-width="1" />
+      ${bars}
+    </svg></div>`;
+  }
+
+  function renderTrajectorySvg(history) {
+    if (!history || !history.length) return "";
+    const W = 580, H = 172;
+    const padL = 42, padR = 62, padT = 24, padB = 30;
+    const yMin = 0, yMax = 4.5;
+    const innerW = W - padL - padR;
+    const innerH = H - padT - padB;
+    const yOf = (v) => padT + ((yMax - v) / (yMax - yMin)) * innerH;
+    const xOf = (i) => history.length === 1 ? padL + innerW / 2 : padL + 10 + (i / (history.length - 1)) * (innerW - 20);
+
+    const gridLines = [0, 1, 2, 3, 4].map((gv) => {
+      const y = yOf(gv).toFixed(1);
+      const isGate = gv === 3;
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR + 4}" y2="${y}" stroke="${isGate ? "#0b684a" : "#e2e8f0"}" stroke-width="${isGate ? 1.3 : 1}" ${isGate ? 'stroke-dasharray="5,4"' : ""} />
+              <text x="${padL - 8}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="${isGate ? "#0b684a" : "#7c8798"}" font-weight="${isGate ? 700 : 400}">${gv.toFixed(1)}</text>`;
+    }).join("");
+
+    const pts = history
+      .map((h, i) => ({ x: xOf(i), y: h.avg_score !== null ? yOf(h.avg_score) : null, h }))
+      .filter((p) => p.y !== null);
+
+    const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const dots = pts.map((p) => {
+      const col = p.h.avg_score >= 3.0 && !p.h.has_zero_item ? "#0b684a" : (p.h.has_zero_item ? "#b0202b" : "#14243b");
+      const labelY = p.h.avg_score >= 3.7 ? p.y - 10 : Math.max(13, p.y - 10);
+      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.8" fill="${col}" stroke="#fff" stroke-width="1.8" />
+              <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="${col}">${p.h.avg_score.toFixed(2)}</text>`;
+    }).join("");
+
+    const xLabels = history.map((h, i) =>
+      `<text x="${xOf(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#64748b">${esc(h.label.replace(/^20/, ""))}</text>`
+    ).join("");
+
+    return `<svg class="trajectory-chart" viewBox="0 0 ${W} ${H}" width="100%" height="100%">
+      ${gridLines}
+      <text x="${W - padR + 8}" y="${(yOf(3) + 4).toFixed(1)}" text-anchor="start" font-size="10" font-weight="600" fill="#0b684a">3.0 門檻</text>
+      <path d="${pathD}" fill="none" stroke="#14243b" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
+      ${dots}
+      ${xLabels}
+    </svg>`;
+  }
+
+  // ==================== TAB 1: Stock Health Check ====================
+  async function loadStockHealth(stockId) {
+    const sid = String(stockId).trim();
+    state.currentStockId = sid;
+    const container = document.getElementById("health-content");
+    container.innerHTML = `<div class="card empty-state"><span class="spinner"></span> 載入 ${esc(sid)} 健診報告中…</div>`;
+
+    try {
+      const r = await fetch(`/api/stock/${encodeURIComponent(sid)}`);
+      if (!r.ok) {
+        container.innerHTML = `<div class="card empty-state">找不到股票代號「${esc(sid)}」，請確認是否為台灣 4 碼上市櫃股票。</div>`;
+        return;
+      }
+      const s = await r.json();
+      renderStockHealth(s);
+    } catch (e) {
+      container.innerHTML = `<div class="card empty-state">讀取失敗：${esc(e.message)}</div>`;
+    }
+  }
+
+  function renderStockHealth(s) {
+    const container = document.getElementById("health-content");
+    const inPk = state.pkIds.includes(s.stock_id);
+    const mktLabel = s.market === "twse" ? "上市" : "上櫃";
+
+    if (s.is_financial) {
+      container.innerHTML = `
+        <div class="card">
+          <div class="stock-title-row">
+            <span class="stock-code-lg">${esc(s.stock_id)}</span>
+            <h1 class="stock-name-lg">${esc(s.name)}</h1>
+            <span class="tag">${mktLabel}</span>
+            <span class="tag">${esc(s.industry)}</span>
+          </div>
+          <div class="warning-card" style="margin-top:16px;">
+            <strong>不適用六大財務指標評分</strong>
+            <span>${esc(s.status_note || "原書明定金融保險業財報結構特殊，無法套用六大財務指標。")}</span>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const scoreBoxCls = s.investable ? "pass" : (s.items && Object.values(s.items).some((x) => x.grade === "C") ? "fail" : "");
+    const verdict = s.investable
+      ? (s.investable_strict ? "通過嚴格門檻（≧3.2）" : "通過值得投資門檻")
+      : (s.status === "PARTIAL" ? "資料未齊全（部分計分）" : "未通過三道篩選門檻");
+
+    const g = s.gates || {};
+    const revPeriods = s.rev_periods_6 || [];
+    const qs = s.quarters_6 || [];
+    const q4 = qs.slice(-4);
+
+    // Auxiliary warnings
+    const warns = s.aux_warnings || [];
+    const warnHtml = warns.length === 0
+      ? `<div class="warnings-bar">✓ 原書第 22–23 章四項輔助排雷檢核（股本稀釋 / 業外占比 / 無形暴增 / 重資產含金量）目前無異常警示</div>`
+      : `<div class="warnings-list">
+          ${warns.map((w) => `<div class="warning-card"><strong>⚠ ${esc(w.title)}</strong><span>${esc(w.detail)}</span></div>`).join("")}
+        </div>`;
+
+    // 6 Indicator cards
+    const indCardsHtml = INDICATOR_META.map((im) => {
+      const it = s.items[im.key] || {};
+      const isC = it.grade === "C";
+      let chartHtml = "";
+      if (im.key === "rev_yoy") {
+        chartHtml = renderMiniBarSvg(revPeriods.map((p) => p.yoy), revPeriods.map((p) => p.label), "%");
+      } else if (im.key === "op_margin") {
+        chartHtml = renderMiniBarSvg(q4.map((q) => q.op_margin), q4.map((q) => q.yq), "%");
+      } else if (im.key === "ni_yoy") {
+        chartHtml = renderMiniBarSvg(q4.map((q) => q.ni_yoy), q4.map((q) => q.yq), "%");
+      } else if (im.key === "eps") {
+        chartHtml = renderMiniBarSvg(q4.map((q) => q.eps), q4.map((q) => q.yq), "");
+      } else if (im.key === "inv_turnover") {
+        chartHtml = renderMiniBarSvg(q4.map((q) => q.inv_turnover), q4.map((q) => q.yq), "");
+      } else if (im.key === "fcf") {
+        chartHtml = renderMiniBarSvg(qs.map((q) => q.fcf_m), qs.map((q) => q.yq), "");
+      }
+
+      const ptsText = it.score !== null && it.score !== undefined ? `${it.score} / 4 分` : (it.grade === "不評分" ? "免評（改 5 項平均）" : "缺資料");
+      return `
+        <article class="ind-card ${isC ? "is-c" : ""}">
+          <div class="ind-head">
+            <span class="ind-name">${esc(im.name)}</span>
+            ${gradeBadge(it.grade)}
+          </div>
+          <div class="ind-score-row">
+            <span class="ind-pts">${esc(ptsText)} · ${esc(im.periodNote)}</span>
+            <span class="ind-clause">${esc(it.clause || "")}</span>
+          </div>
+          ${chartHtml}
+          <div class="ind-reason">${esc(it.reason || "—")}</div>
+        </article>`;
+    }).join("");
+
+    // Industry benchmark comparison bars
+    const bench = s.industry_benchmark;
+    const benchHtml = bench
+      ? `
+        <div class="section-note" style="margin-bottom:10px;">
+          ${esc(bench.industry)}（共 ${bench.count} 家已計分，合格 ${bench.investable_count} 家 / ${bench.investable_pct}%）<br/>
+          產業平均總分 <strong class="tabular">${bench.avg_score.toFixed(2)}</strong>（灰條）vs 個股（深藍標記）
+        </div>
+        <div class="bench-list">
+          ${INDICATOR_META.map((im) => {
+            const iv = bench.item_avgs ? bench.item_avgs[im.key] : null;
+            const sv = s.items[im.key] ? s.items[im.key].score : null;
+            const barW = iv !== null ? Math.min(100, (iv / 4) * 100) : 0;
+            const dotPos = sv !== null ? Math.min(100, (sv / 4) * 100) : null;
+            return `<div class="bench-row">
+              <span>${esc(im.short)}</span>
+              <div class="bench-track">
+                <div class="bench-ind-bar" style="width:${barW.toFixed(1)}%"></div>
+                ${dotPos !== null ? `<div class="bench-stock-dot" style="left:${dotPos.toFixed(1)}%" title="${esc(s.name)}: ${sv} 分"></div>` : ""}
+              </div>
+              <span class="tabular" style="text-align:right;color:var(--text-muted);">${sv !== null ? sv : "—"} / ${iv !== null ? iv.toFixed(1) : "—"}</span>
+            </div>`;
+          }).join("")}
+        </div>`
+      : `<div class="empty-state" style="padding:18px 0;">尚無產業基準資料</div>`;
+
+    // Raw Revenue table
+    const revRowsHtml = revPeriods.slice().reverse().map((p) => `
+      <tr>
+        <td>${esc(p.label)}</td>
+        <td class="num">${p.rev_m !== null ? fmtNum(p.rev_m, 1) : "—"}</td>
+        <td class="num" style="font-weight:700;color:${p.yoy >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${p.yoy >= 0 ? "+" : ""}${fmtNum(p.yoy, 2)}%</td>
+      </tr>`).join("");
+
+    // Raw Quarterly table
+    const qRowsHtml = qs.slice().reverse().map((q) => `
+      <tr>
+        <td>${esc(q.yq)}</td>
+        <td class="num">${fmtNum(q.rev_m, 1)}</td>
+        <td class="num">${fmtNum(q.op_margin, 2)}%</td>
+        <td class="num" style="color:${(q.ni_yoy ?? 0) >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${q.ni_yoy !== null ? `${q.ni_yoy >= 0 ? "+" : ""}${fmtNum(q.ni_yoy, 1)}%` : "—"}</td>
+        <td class="num">${fmtNum(q.eps, 2)}</td>
+        <td class="num">${fmtNum(q.inv_turnover, 2)}</td>
+        <td class="num">${fmtNum(q.ocf_m, 1)}</td>
+        <td class="num">${fmtNum(q.icf_m, 1)}</td>
+        <td class="num" style="font-weight:700;color:${(q.fcf_m ?? 0) >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${fmtNum(q.fcf_m, 1)}</td>
+      </tr>`).join("");
+
+    container.innerHTML = `
+      <div class="card">
+        <div class="hero-grid">
+          <div>
+            <div class="stock-title-row">
+              <span class="stock-code-lg">${esc(s.stock_id)}</span>
+              <h1 class="stock-name-lg">${esc(s.name)}</h1>
+              <span class="tag">${mktLabel}</span>
+              <span class="tag">${esc(s.industry)}</span>
+              ${s.is_ky ? `<span class="tag tag-ky">KY 股</span>` : ""}
+              ${s.is_construction ? `<span class="tag tag-const">營建業（完工波動）</span>` : ""}
+              ${s.active_indicators === 5 ? `<span class="tag">5 項平均（免評存貨）</span>` : ""}
+              ${s.in_review_band ? `<span class="tag tag-warn">2.8–3.2 臨界複核區</span>` : ""}
+            </div>
+
+            <div class="stock-metrics-row">
+              <div>
+                <div class="mini-stat-label">最新收盤價</div>
+                <div class="mini-stat-val">${fmtPrice(s.close_price)}</div>
+              </div>
+              <div>
+                <div class="mini-stat-label">近四季 EPS</div>
+                <div class="mini-stat-val">${fmtNum(s.eps_ttm, 2)} 元</div>
+              </div>
+              <div>
+                <div class="mini-stat-label">本益比（輔助）</div>
+                <div class="mini-stat-val">${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}</div>
+              </div>
+              <div>
+                <div class="mini-stat-label">資料基準</div>
+                <div class="mini-stat-val" style="font-size:13.5px;padding-top:3px;">${esc(s.ym)} 營收 / ${esc(s.yq)} 財報</div>
+              </div>
+              <div style="margin-left:auto;align-self:center;">
+                <button id="health-add-pk-btn" class="btn ${inPk ? "btn-gold" : "btn-primary"} btn-sm" type="button">
+                  ${inPk ? "✓ 已在 PK 清單（前往比對）" : "+ 加入多檔 PK"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="score-box ${scoreBoxCls}">
+            <div>
+              <div class="score-label">綜合平均分數（${s.active_indicators || 6} 項）</div>
+              <div class="score-delta">${esc(verdict)}</div>
+            </div>
+            <div>
+              <div class="score-big">${s.avg_score !== null ? s.avg_score.toFixed(2) : "—"}</div>
+              <div class="score-delta">較上期 ${fmtDelta(s.score_delta)}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="gates-grid">
+          <div class="gate-item ${g.score_ge_30 ? "ok" : "bad"}">
+            <span class="gate-name">門檻 1：平均總分 ≧ 3.00</span>
+            <span class="gate-status">${g.score_ge_30 ? "✓ 通過" : "✕ 未達標"}</span>
+          </div>
+          <div class="gate-item ${g.no_zero_item ? "ok" : "bad"}">
+            <span class="gate-name">門檻 2：無任一單項 C（0 分）</span>
+            <span class="gate-status">${g.no_zero_item ? "✓ 通過" : "✕ 觸發否決"}</span>
+          </div>
+          <div class="gate-item ${g.no_drop_03 ? "ok" : "bad"}">
+            <span class="gate-name">門檻 3：未較上期退步 ≧ 0.30</span>
+            <span class="gate-status">${g.no_drop_03 ? "✓ 通過" : `✕ 退步 ${fmtNum(s.score_delta, 2)}`}</span>
+          </div>
+        </div>
+
+        ${warnHtml}
+      </div>
+
+      <div style="margin-top:16px;" class="indicators-grid">
+        ${indCardsHtml}
+      </div>
+
+      <div class="two-col-split">
+        <div class="card">
+          <div class="section-title">
+            <span>近六期評分軌跡</span>
+            <span class="section-note">依台股法定財報公告時點滾動計算</span>
+          </div>
+          ${renderTrajectorySvg(s.history)}
+        </div>
+        <div class="card">
+          <div class="section-title">
+            <span>同業基準對照（Ch.27）</span>
+          </div>
+          ${benchHtml}
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px;">
+        <div class="section-title">
+          <span>原始財務數據核對（MOPS 官方來源）</span>
+          <span class="section-note">現金流／營收單位：百萬元</span>
+        </div>
+        <div class="two-col-split" style="margin-top:0;">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>營收期別</th><th class="num">營收(百萬)</th><th class="num">年增率</th></tr></thead>
+              <tbody>${revRowsHtml}</tbody>
+            </table>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>季度</th><th class="num">營收</th><th class="num">營益率</th><th class="num">淨利YoY</th>
+                  <th class="num">EPS</th><th class="num">存貨週轉</th><th class="num">營業CF</th><th class="num">投資CF</th><th class="num">自由CF</th>
+                </tr>
+              </thead>
+              <tbody>${qRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("health-add-pk-btn").addEventListener("click", () => {
+      if (state.pkIds.includes(s.stock_id)) {
+        switchTab("pk");
+      } else {
+        addToPk(s.stock_id);
+        renderStockHealth(s);
+      }
+    });
+  }
+
+  // ==================== Search Autocomplete ====================
+  function setupSearchAutocomplete() {
+    const input = document.getElementById("health-search-input");
+    const list = document.getElementById("health-autocomplete");
+    const btn = document.getElementById("health-search-btn");
+    let timer = null;
+
+    const close = () => {
+      list.classList.remove("open");
+      state.acIndex = -1;
+    };
+
+    async function query(q) {
+      try {
+        const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=12`);
+        const data = await r.json();
+        state.acResults = data.results || [];
+        if (!state.acResults.length) {
+          list.innerHTML = `<div class="ac-item" style="color:var(--text-muted);cursor:default;">找不到符合的台股</div>`;
+        } else {
+          list.innerHTML = state.acResults.map((it, idx) => `
+            <div class="ac-item" data-idx="${idx}" data-sid="${esc(it.stock_id)}">
+              <div class="ac-left">
+                <span class="ac-code">${esc(it.stock_id)}</span>
+                <strong>${esc(it.name)}</strong>
+                <span class="ac-ind">${esc(it.industry)}</span>
+              </div>
+              <span class="tabular" style="font-size:12px;font-weight:700;color:${it.investable ? "var(--g-aa-fg)" : "var(--text-muted)"};">
+                ${it.is_financial ? "金融免評" : (it.avg_score !== null ? `${it.avg_score.toFixed(2)} 分` : "—")}
+              </span>
+            </div>`).join("");
+        }
+        list.classList.add("open");
+      } catch {}
+    }
+
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => query(input.value.trim()), 150);
+    });
+
+    input.addEventListener("focus", () => {
+      if (!list.classList.contains("open")) query(input.value.trim());
+    });
+
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state.acIndex = Math.min(state.acIndex + 1, state.acResults.length - 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        state.acIndex = Math.max(state.acIndex - 1, -1);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (state.acIndex >= 0 && state.acResults[state.acIndex]) {
+          const sid = state.acResults[state.acIndex].stock_id;
+          input.value = "";
+          close();
+          loadStockHealth(sid);
+        } else if (input.value.trim()) {
+          handleDirectSearch();
+        }
+        return;
+      } else if (e.key === "Escape") {
+        close();
+        return;
+      }
+      list.querySelectorAll(".ac-item").forEach((el, idx) => {
+        el.classList.toggle("selected", idx === state.acIndex);
+      });
+    });
+
+    list.addEventListener("click", (e) => {
+      const item = e.target.closest(".ac-item[data-sid]");
+      if (!item) return;
+      input.value = "";
+      close();
+      loadStockHealth(item.dataset.sid);
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".search-input-group")) close();
+    });
+
+    async function handleDirectSearch() {
+      const val = input.value.trim();
+      if (!val) return;
+      const r = await fetch(`/api/search?q=${encodeURIComponent(val)}&limit=1`);
+      const data = await r.json();
+      close();
+      if (data.results && data.results.length) {
+        input.value = "";
+        loadStockHealth(data.results[0].stock_id);
+      } else {
+        showToast(`找不到「${val}」`);
+      }
+    }
+
+    btn.addEventListener("click", handleDirectSearch);
+
+    document.querySelectorAll("[data-quick-stock]").forEach((el) => {
+      el.addEventListener("click", () => loadStockHealth(el.dataset.quickStock));
+    });
+  }
+
+  // ==================== TAB 2: Multi-Stock PK & Photo OCR ====================
+  function renderSavedWatchlists() {
+    const box = document.getElementById("saved-watchlists-container");
+    box.innerHTML = state.savedWatchlists.map((wl, i) => `
+      <span class="chip-btn" style="display:inline-flex;align-items:center;gap:4px;padding-right:6px;">
+        <span data-load-wl="${i}" style="cursor:pointer;">${esc(wl.name)} (${wl.ids.length})</span>
+        <span data-del-wl="${i}" title="刪除" style="cursor:pointer;color:var(--text-light);font-weight:700;padding-left:3px;">×</span>
+      </span>`).join("");
+
+    box.querySelectorAll("[data-load-wl]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const idx = Number(el.dataset.loadWl);
+        state.pkIds = [...state.savedWatchlists[idx].ids];
+        saveJson(LS_PK_KEY, state.pkIds);
+        updatePkBadge();
+        loadPkComparison();
+        showToast(`已載入「${state.savedWatchlists[idx].name}」`);
+      });
+    });
+
+    box.querySelectorAll("[data-del-wl]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = Number(el.dataset.delWl);
+        const nm = state.savedWatchlists[idx].name;
+        state.savedWatchlists.splice(idx, 1);
+        saveJson(LS_WL_KEY, state.savedWatchlists);
+        renderSavedWatchlists();
+        showToast(`已刪除「${nm}」`);
+      });
+    });
+  }
+
+  async function parseAndApplyText(replaceMode) {
+    const ta = document.getElementById("pk-text-input");
+    const txt = ta.value.trim();
+    if (!txt) {
+      showToast("請先輸入股票代號或名稱");
+      return;
+    }
+    const r = await fetch("/api/parse-text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: txt }),
+    });
+    const data = await r.json();
+    const ids = (data.matched || []).map((m) => m.stock_id);
+    if (!ids.length) {
+      showToast("未識別出有效的台股代號或名稱");
+      return;
+    }
+    if (replaceMode) {
+      state.pkIds = ids;
+    } else {
+      ids.forEach((id) => {
+        if (!state.pkIds.includes(id)) state.pkIds.push(id);
+      });
+    }
+    saveJson(LS_PK_KEY, state.pkIds);
+    updatePkBadge();
+    ta.value = "";
+    loadPkComparison();
+    const missNote = data.unmatched && data.unmatched.length ? `（略過無法辨識：${data.unmatched.slice(0, 5).join(", ")}）` : "";
+    showToast(`已加入 ${ids.length} 檔標的 ${missNote}`);
+  }
+
+  function setupOcrUpload() {
+    const zone = document.getElementById("ocr-upload-zone");
+    const fileInput = document.getElementById("ocr-file-input");
+    const resultArea = document.getElementById("ocr-result-area");
+
+    zone.addEventListener("click", () => fileInput.click());
+    zone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+
+    zone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      zone.classList.add("dragover");
+    });
+    zone.addEventListener("dragleave", () => zone.classList.remove("dragover"));
+    zone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      zone.classList.remove("dragover");
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleImageFile(file);
+    });
+
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (file) handleImageFile(file);
+      fileInput.value = "";
+    });
+
+    async function handleImageFile(file) {
+      const previewUrl = URL.createObjectURL(file);
+      resultArea.classList.remove("hidden");
+      resultArea.innerHTML = `
+        <div class="ocr-flex">
+          <img class="ocr-preview-img" src="${previewUrl}" alt="上傳預覽" />
+          <div style="flex:1;min-width:200px;">
+            <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:var(--navy);">
+              <span class="spinner"></span> 正在本機辨識圖片中的台股清單…
+            </div>
+            <div class="section-note" style="margin-top:4px;">檔案：${esc(file.name)}（將自動過濾同列股價、漲跌幅與成交量數字）</div>
+          </div>
+        </div>`;
+
+      const fd = new FormData();
+      fd.append("file", file);
+      try {
+        const r = await fetch("/api/extract-stocks", { method: "POST", body: fd });
+        const data = await r.json();
+        if (!r.ok) {
+          throw new Error(data.detail || "辨識失敗");
+        }
+        state.ocrDraft = { previewUrl, data, items: [...(data.matched || [])] };
+        renderOcrDraft();
+      } catch (err) {
+        resultArea.innerHTML = `<div style="color:var(--g-c-fg);font-weight:600;">圖片辨識失敗：${esc(err.message)}</div>`;
+      }
+    }
+
+    function renderOcrDraft() {
+      const d = state.ocrDraft;
+      if (!d) {
+        resultArea.classList.add("hidden");
+        return;
+      }
+      const matchBadge = (by) => {
+        if (by === "name+code") return "股名+代號";
+        if (by === "name") return "股名";
+        return "代號";
+      };
+      const chipsHtml = d.items.length
+        ? d.items.map((it, i) => `
+          <span class="ocr-chip">
+            <strong class="tabular">${esc(it.stock_id)}</strong>
+            <span>${esc(it.name)}</span>
+            <span class="tag" style="font-size:10px;padding:1px 4px;">${matchBadge(it.matched_by)}</span>
+            ${it.avg_score !== null && it.avg_score !== undefined ? `<span class="tabular" style="font-size:11px;color:${it.investable ? "var(--g-aa-fg)" : "var(--text-muted)"};">${it.avg_score.toFixed(2)}</span>` : ""}
+            <button type="button" data-ocr-rm="${i}" title="移除">×</button>
+          </span>`).join("")
+        : `<div class="section-note" style="color:var(--g-c-fg);">未在這張圖片中辨識到台股代號或名稱，請確認文字是否清晰或展開下方原始文字檢查。</div>`;
+
+      const rawLines = (d.data.ocr_lines || []).join("\n");
+      resultArea.innerHTML = `
+        <div class="ocr-flex">
+          <img class="ocr-preview-img" src="${d.previewUrl}" alt="上傳截圖預覽" />
+          <div style="flex:1;min-width:220px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong style="color:var(--navy);">辨識完成：找到 ${d.items.length} 檔候選股</strong>
+              <span class="section-note tabular">耗時 ${(d.data.duration_ms / 1000).toFixed(2)} 秒 · 可先剔除誤判項目</span>
+            </div>
+            <div class="ocr-chips">${chipsHtml}</div>
+            <div class="row-actions">
+              <button id="ocr-append-btn" class="btn btn-primary btn-sm" type="button" ${d.items.length ? "" : "disabled"}>加入 PK 清單</button>
+              <button id="ocr-replace-btn" class="btn btn-gold btn-sm" type="button" ${d.items.length ? "" : "disabled"}>取代目前清單並 PK</button>
+              <button id="ocr-dismiss-btn" class="btn btn-sm" type="button">關閉</button>
+            </div>
+            <details class="ocr-raw-details">
+              <summary style="cursor:pointer;">檢視 OCR 原始偵測文字（共 ${(d.data.ocr_lines || []).length} 列）</summary>
+              <pre>${esc(rawLines || "（無文字）")}</pre>
+            </details>
+          </div>
+        </div>`;
+
+      resultArea.querySelectorAll("[data-ocr-rm]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          d.items.splice(Number(btn.dataset.ocrRm), 1);
+          renderOcrDraft();
+        });
+      });
+
+      const appendBtn = document.getElementById("ocr-append-btn");
+      if (appendBtn) {
+        appendBtn.addEventListener("click", () => {
+          d.items.forEach((it) => {
+            if (!state.pkIds.includes(it.stock_id)) state.pkIds.push(it.stock_id);
+          });
+          saveJson(LS_PK_KEY, state.pkIds);
+          updatePkBadge();
+          loadPkComparison();
+          showToast(`已從圖片加入 ${d.items.length} 檔標的`);
+        });
+      }
+
+      const replaceBtn = document.getElementById("ocr-replace-btn");
+      if (replaceBtn) {
+        replaceBtn.addEventListener("click", () => {
+          state.pkIds = d.items.map((it) => it.stock_id);
+          saveJson(LS_PK_KEY, state.pkIds);
+          updatePkBadge();
+          loadPkComparison();
+          showToast(`已更新 PK 清單為辨識出的 ${d.items.length} 檔標的`);
+        });
+      }
+
+      document.getElementById("ocr-dismiss-btn").addEventListener("click", () => {
+        state.ocrDraft = null;
+        resultArea.classList.add("hidden");
+      });
+    }
+  }
+
+  async function loadPkComparison() {
+    const area = document.getElementById("pk-results-area");
+    if (!state.pkIds.length) {
+      area.innerHTML = `<div class="card empty-state">目前 PK 清單是空的。請從上方輸入代號、選擇快速組合，或拍照上傳股票截圖。</div>`;
+      return;
+    }
+    area.innerHTML = `<div class="card empty-state"><span class="spinner"></span> 正在比對 ${state.pkIds.length} 檔候選股…</div>`;
+
+    try {
+      const r = await fetch("/api/compare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stock_ids: state.pkIds }),
+      });
+      const data = await r.json();
+      renderPkComparison(data);
+    } catch (e) {
+      area.innerHTML = `<div class="card empty-state">比對失敗：${esc(e.message)}</div>`;
+    }
+  }
+
+  function renderPkComparison(data) {
+    const area = document.getElementById("pk-results-area");
+    const recs = data.records || [];
+    const bestBy = data.best_by_item || {};
+    const topPick = recs.find((r) => r.investable);
+
+    const groupBars = INDICATOR_META.map((im) => {
+      const gv = data.group_item_avgs ? data.group_item_avgs[im.key] : null;
+      return `<div class="tag tabular">${esc(im.short)}均值 ${gv !== null ? gv.toFixed(2) : "—"}</div>`;
+    }).join("");
+
+    const rowsHtml = recs.map((r, idx) => {
+      const isFin = r.is_financial;
+      const rank = idx + 1;
+      const gateTag = isFin
+        ? `<span class="tag">金融免評</span>`
+        : (r.investable
+          ? `<span class="tag tag-pass">通過門檻</span>`
+          : (r.status === "PARTIAL"
+            ? `<span class="tag">資料不足</span>`
+            : `<span class="tag tag-fail">${!r.gates.no_zero_item ? "含0分" : (!r.gates.no_drop_03 ? "退步≧0.3" : "未達3.0")}</span>`));
+
+      const gradeCells = INDICATOR_META.map((im) => {
+        if (isFin) return `<td class="center">—</td>`;
+        const it = r.items ? r.items[im.key] : {};
+        const isBest = it.score !== null && bestBy[im.key] !== null && it.score === bestBy[im.key] && data.scored_count > 1;
+        return `<td class="center ${isBest ? "best-cell" : ""}" title="${esc(it.reason || "")}">${gradeBadge(it.grade)}</td>`;
+      }).join("");
+
+      const warnCnt = (r.aux_warnings || []).length;
+      const warnCell = warnCnt > 0 ? `<span class="tag tag-warn">⚠ ${warnCnt}</span>` : `<span style="color:var(--g-aa-fg);font-size:12px;">✓ 無</span>`;
+
+      return `
+        <tr>
+          <td class="sticky-col">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="tabular" style="font-size:12px;color:var(--text-light);min-width:18px;">#${rank}</span>
+              <button class="stock-link-btn" data-open-health="${esc(r.stock_id)}" type="button">
+                <strong>${esc(r.stock_id)} ${esc(r.name)}</strong>
+              </button>
+            </div>
+            <div style="font-size:11px;color:var(--text-muted);padding-left:26px;">${esc(r.industry)}${r.active_indicators === 5 ? " · 5項" : ""}</div>
+          </td>
+          <td class="num">${fmtPrice(r.close_price)}</td>
+          <td class="num">${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"}</td>
+          <td class="num" style="font-size:15px;font-weight:800;color:${r.investable ? "var(--g-aa-fg)" : "var(--navy)"};">
+            ${r.avg_score !== null ? r.avg_score.toFixed(2) : "—"}
+          </td>
+          <td class="num">${fmtDelta(r.score_delta)}</td>
+          ${gradeCells}
+          <td class="center">${gateTag}</td>
+          <td class="center">${warnCell}</td>
+          <td class="center">
+            <button class="btn-danger-ghost" data-pk-rm="${esc(r.stock_id)}" type="button" title="從 PK 移除">×</button>
+          </td>
+        </tr>`;
+    }).join("");
+
+    // Mobile card view
+    const mobileCardsHtml = recs.map((r, idx) => {
+      const gateTag = r.is_financial
+        ? `<span class="tag">金融免評</span>`
+        : (r.investable
+          ? `<span class="tag tag-pass">通過門檻</span>`
+          : `<span class="tag tag-fail">${r.status === "PARTIAL" ? "資料不足" : (!r.gates.no_zero_item ? "含0分" : (!r.gates.no_drop_03 ? "退步≧0.3" : "未達3.0"))}</span>`);
+      return `
+        <div class="pk-mobile-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div>
+              <button class="stock-link-btn" data-open-health="${esc(r.stock_id)}" type="button">
+                <strong style="font-size:15px;">#${idx + 1} ${esc(r.stock_id)} ${esc(r.name)}</strong>
+              </button>
+              <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+                ${esc(r.industry)} · 股價 ${fmtPrice(r.close_price)} · P/E ${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"}
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div class="tabular" style="font-size:22px;font-weight:800;line-height:1;color:${r.investable ? "var(--g-aa-fg)" : "var(--navy)"};">
+                ${r.avg_score !== null ? r.avg_score.toFixed(2) : "—"}
+              </div>
+              <div style="font-size:11px;margin-top:2px;">${fmtDelta(r.score_delta)}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+            ${gateTag}
+            ${(r.aux_warnings || []).length ? `<span class="tag tag-warn">⚠ ${r.aux_warnings.length} 項輔助警示</span>` : ""}
+          </div>
+          ${r.is_financial ? "" : `
+            <div class="pk-mobile-grades">
+              ${INDICATOR_META.map((im) => {
+                const it = r.items ? r.items[im.key] : {};
+                return `<div class="pk-mg-item"><div>${esc(im.short)}</div>${gradeBadge(it.grade)}</div>`;
+              }).join("")}
+            </div>`}
+          <div class="row-actions" style="margin-top:10px;justify-content:flex-end;">
+            <button class="btn btn-sm" data-open-health="${esc(r.stock_id)}" type="button">完整健診</button>
+            <button class="btn-danger-ghost btn-sm" data-pk-rm="${esc(r.stock_id)}" type="button">移除</button>
+          </div>
+        </div>`;
+    }).join("");
+
+    area.innerHTML = `
+      <div class="pk-summary-grid">
+        <div class="kpi-tile">
+          <div class="kpi-label">PK 候選檔數</div>
+          <div class="kpi-val">${data.count}</div>
+          <div class="kpi-sub">完整計分 ${data.scored_count} 檔</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-label">通過三道門檻</div>
+          <div class="kpi-val" style="color:var(--g-aa-fg);">${data.investable_count}</div>
+          <div class="kpi-sub">≧ 3.0 · 無 0 分 · 未退步 ≧ 0.3</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-label">族群平均總分（Ch.27）</div>
+          <div class="kpi-val">${data.group_avg_score !== null ? data.group_avg_score.toFixed(2) : "—"}</div>
+          <div class="kpi-sub">全市場均值 ${state.meta ? state.meta.summary.market_mean_score.toFixed(2) : "—"}</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-label">首選標的（基本面最強）</div>
+          <div class="kpi-val" style="font-size:17px;padding-top:4px;">
+            ${topPick ? `${esc(topPick.stock_id)} ${esc(topPick.name)}` : "無合格標的"}
+          </div>
+          <div class="kpi-sub">${topPick ? `總分 ${topPick.avg_score.toFixed(2)} · P/E ${topPick.pe_ttm !== null ? `${fmtNum(topPick.pe_ttm, 1)}x` : "—"}` : "均未通過三道門檻"}</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
+          <span>PK 橫向對比矩陣（依合格狀態與總分排序）</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">${groupBars}</div>
+        </div>
+        <div class="section-note" style="margin:-6px 0 10px;">
+          金框標記為該項指標群組最高分；點擊股票代號／名稱即可開啟單股深度健診與原始財報表。
+        </div>
+
+        <div class="pk-table-desktop table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="sticky-col">排名 / 標的</th>
+                <th class="num">股價</th>
+                <th class="num">本益比</th>
+                <th class="num">平均分</th>
+                <th class="num">較上期</th>
+                <th class="center">營收</th>
+                <th class="center">營益</th>
+                <th class="center">淨利</th>
+                <th class="center">EPS</th>
+                <th class="center">存貨</th>
+                <th class="center">FCF</th>
+                <th class="center">篩選門檻</th>
+                <th class="center">輔助排雷</th>
+                <th class="center">移除</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+
+        <div class="pk-cards-mobile">${mobileCardsHtml}</div>
+      </div>
+    `;
+
+    area.querySelectorAll("[data-open-health]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchTab("health");
+        loadStockHealth(btn.dataset.openHealth);
+      });
+    });
+
+    area.querySelectorAll("[data-pk-rm]").forEach((btn) => {
+      btn.addEventListener("click", () => removeFromPk(btn.dataset.pkRm));
+    });
+  }
+
+  function setupPkControls() {
+    document.getElementById("pk-add-text-btn").addEventListener("click", () => parseAndApplyText(false));
+    document.getElementById("pk-replace-text-btn").addEventListener("click", () => parseAndApplyText(true));
+    document.getElementById("pk-clear-btn").addEventListener("click", () => {
+      state.pkIds = [];
+      saveJson(LS_PK_KEY, state.pkIds);
+      updatePkBadge();
+      loadPkComparison();
+    });
+
+    document.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.pkIds = [...PRESETS[btn.dataset.preset]];
+        saveJson(LS_PK_KEY, state.pkIds);
+        updatePkBadge();
+        loadPkComparison();
+        showToast("已載入預設候選清單");
+      });
+    });
+
+    document.getElementById("pk-save-wl-btn").addEventListener("click", () => {
+      if (!state.pkIds.length) {
+        showToast("目前清單為空，無法儲存");
+        return;
+      }
+      const name = prompt("請輸入這組候選清單名稱（將儲存在本機瀏覽器）：", "我的觀察池");
+      if (!name || !name.trim()) return;
+      state.savedWatchlists.push({ name: name.trim(), ids: [...state.pkIds] });
+      saveJson(LS_WL_KEY, state.savedWatchlists);
+      renderSavedWatchlists();
+      showToast(`已儲存「${name.trim()}」`);
+    });
+
+    renderSavedWatchlists();
+    setupOcrUpload();
+  }
+
+  // ==================== TAB 3: Full Market & Industry Explorer ====================
+  function renderMarketSummary() {
+    if (!state.meta) return;
+    const sm = state.meta.summary;
+    document.getElementById("market-summary-strip").innerHTML = `
+      <div class="kpi-tile">
+        <div class="kpi-label">已完整計分（非金融）</div>
+        <div class="kpi-val">${sm.scored_complete.toLocaleString()}</div>
+        <div class="kpi-sub">已排除金融業 ${sm.excluded_financials} 家</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-label">值得投資（≧ 3.0 無地雷）</div>
+        <div class="kpi-val" style="color:var(--g-aa-fg);">${sm.investable_ge_30}</div>
+        <div class="kpi-sub">占市場 ${(sm.investable_ge_30 / sm.scored_complete * 100).toFixed(1)}%</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-label">嚴格精選（≧ 3.2 無地雷）</div>
+        <div class="kpi-val" style="color:var(--g-a-fg);">${sm.investable_strict_ge_32}</div>
+        <div class="kpi-sub">原書建議之保守門檻</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-label">全市場平均總分</div>
+        <div class="kpi-val">${sm.market_mean_score.toFixed(2)}</div>
+        <div class="kpi-sub">基準：${esc(state.meta.latest_ym)} / ${esc(state.meta.latest_yq)}</div>
+      </div>`;
+  }
+
+  async function loadMarketTable() {
+    const m = state.market;
+    const tbody = document.getElementById("mk-tbody");
+    tbody.innerHTML = `<tr><td colspan="14" class="center" style="padding:28px;"><span class="spinner"></span> 載入中…</td></tr>`;
+
+    const qs = new URLSearchParams({
+      q: m.q,
+      industry: m.industry,
+      investable_only: String(m.investable_only),
+      strict_only: String(m.strict_only),
+      exclude_construction: String(m.exclude_construction),
+      exclude_ky: String(m.exclude_ky),
+      exclude_exempt: String(m.exclude_exempt),
+      sort: m.sort,
+      order: m.order,
+      page: String(m.page),
+      page_size: String(m.page_size),
+    });
+
+    const r = await fetch(`/api/market?${qs.toString()}`);
+    const data = await r.json();
+    const rows = data.results || [];
+
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="14" class="center" style="padding:28px;color:var(--text-muted);">目前篩選條件無符合標的</td></tr>`;
+    } else {
+      tbody.innerHTML = rows.map((s) => {
+        const g = s.grades || {};
+        const inPk = state.pkIds.includes(s.stock_id);
+        const gateHtml = s.investable
+          ? `<span class="tag tag-pass">合格</span>`
+          : `<span class="tag">${!s.gates.no_zero_item ? "含0" : (!s.gates.no_drop_03 ? "驟降" : "未達")}</span>`;
+        return `
+          <tr>
+            <td class="sticky-col">
+              <button class="stock-link-btn" data-open-health="${esc(s.stock_id)}" type="button">
+                <strong>${esc(s.stock_id)} ${esc(s.name)}</strong>
+              </button>
+              ${s.is_ky ? `<span class="tag tag-ky" style="margin-left:3px;font-size:10px;padding:0 4px;">KY</span>` : ""}
+              ${s.active_indicators === 5 ? `<span class="tag" style="margin-left:3px;font-size:10px;padding:0 4px;">5項</span>` : ""}
+            </td>
+            <td style="font-size:12px;color:var(--text-muted);">${esc(s.industry)}</td>
+            <td class="num">${fmtPrice(s.close_price)}</td>
+            <td class="num">${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}</td>
+            <td class="num" style="font-weight:700;color:${s.investable ? "var(--g-aa-fg)" : "var(--navy)"};">${s.avg_score !== null ? s.avg_score.toFixed(2) : "—"}</td>
+            <td class="num">${fmtDelta(s.score_delta)}</td>
+            <td class="center">${gradeBadge(g.rev_yoy)}</td>
+            <td class="center">${gradeBadge(g.op_margin)}</td>
+            <td class="center">${gradeBadge(g.ni_yoy)}</td>
+            <td class="center">${gradeBadge(g.eps)}</td>
+            <td class="center">${gradeBadge(g.inv_turnover)}</td>
+            <td class="center">${gradeBadge(g.fcf)}</td>
+            <td class="center">${gateHtml}</td>
+            <td class="center">
+              <button class="btn btn-sm ${inPk ? "btn-gold" : ""}" data-mk-pk="${esc(s.stock_id)}" type="button">${inPk ? "✓ PK" : "+ PK"}</button>
+            </td>
+          </tr>`;
+      }).join("");
+    }
+
+    document.getElementById("mk-page-info").textContent = `共 ${data.total.toLocaleString()} 檔 · 第 ${data.page} / ${data.total_pages} 頁`;
+    document.getElementById("mk-prev-btn").disabled = data.page <= 1;
+    document.getElementById("mk-next-btn").disabled = data.page >= data.total_pages;
+
+    tbody.querySelectorAll("[data-open-health]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchTab("health");
+        loadStockHealth(btn.dataset.openHealth);
+      });
+    });
+
+    tbody.querySelectorAll("[data-mk-pk]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sid = btn.dataset.mkPk;
+        if (state.pkIds.includes(sid)) {
+          state.pkIds = state.pkIds.filter((x) => x !== sid);
+          saveJson(LS_PK_KEY, state.pkIds);
+          updatePkBadge();
+          btn.classList.remove("btn-gold");
+          btn.textContent = "+ PK";
+          showToast(`已從 PK 移除 ${sid}`);
+        } else {
+          addToPk(sid);
+          btn.classList.add("btn-gold");
+          btn.textContent = "✓ PK";
+        }
+      });
+    });
+  }
+
+  function renderIndustriesTable() {
+    if (!state.meta) return;
+    const tbody = document.getElementById("ind-tbody");
+    tbody.innerHTML = (state.meta.industries || []).map((ind) => {
+      const ia = ind.item_avgs || {};
+      const cell = (v) => v !== null && v !== undefined ? v.toFixed(2) : "—";
+      return `
+        <tr>
+          <td class="sticky-col">
+            <button class="stock-link-btn" data-filter-ind="${esc(ind.industry)}" type="button">
+              <strong>${esc(ind.industry)}</strong>
+            </button>
+          </td>
+          <td class="num">${ind.count}</td>
+          <td class="num" style="font-weight:700;color:var(--g-aa-fg);">${ind.investable_count}</td>
+          <td class="num">${ind.investable_pct.toFixed(1)}%</td>
+          <td class="num" style="font-weight:800;color:var(--navy);">${ind.avg_score.toFixed(2)}</td>
+          <td class="center">${cell(ia.rev_yoy)}</td>
+          <td class="center">${cell(ia.op_margin)}</td>
+          <td class="center">${cell(ia.ni_yoy)}</td>
+          <td class="center">${cell(ia.eps)}</td>
+          <td class="center">${cell(ia.inv_turnover)}</td>
+          <td class="center">${cell(ia.fcf)}</td>
+        </tr>`;
+    }).join("");
+
+    tbody.querySelectorAll("[data-filter-ind]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.market.industry = btn.dataset.filterInd;
+        state.market.page = 1;
+        document.getElementById("mk-industry").value = btn.dataset.filterInd;
+        document.getElementById("subtab-stocks").click();
+      });
+    });
+  }
+
+  async function exportMarketCsv() {
+    const m = state.market;
+    const qs = new URLSearchParams({
+      q: m.q,
+      industry: m.industry,
+      investable_only: String(m.investable_only),
+      strict_only: String(m.strict_only),
+      exclude_construction: String(m.exclude_construction),
+      exclude_ky: String(m.exclude_ky),
+      exclude_exempt: String(m.exclude_exempt),
+      sort: m.sort,
+      order: m.order,
+      page: "1",
+      page_size: "200",
+    });
+    const r = await fetch(`/api/market?${qs.toString()}`);
+    const data = await r.json();
+    const header = ["代號", "名稱", "產業", "市場", "收盤價", "本益比", "近四季EPS", "平均總分", "較上期", "營收", "營益率", "稅後淨利YoY", "EPS評等", "存貨周轉", "自由現金流", "通過門檻"];
+    const lines = [header.join(",")];
+    for (const s of data.results || []) {
+      const g = s.grades || {};
+      lines.push([
+        s.stock_id, s.name, s.industry, s.market,
+        s.close_price ?? "", s.pe_ttm ?? "", s.eps_ttm ?? "",
+        s.avg_score ?? "", s.score_delta ?? "",
+        g.rev_yoy ?? "", g.op_margin ?? "", g.ni_yoy ?? "", g.eps ?? "", g.inv_turnover ?? "", g.fcf ?? "",
+        s.investable ? "Y" : "N",
+      ].join(","));
+    }
+    const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `tw_six_indicators_${state.meta ? state.meta.latest_ym : "export"}.csv`;
+    a.click();
+    showToast(`已匯出前 ${Math.min(200, data.total)} 筆篩選結果`);
+  }
+
+  function setupMarketControls() {
+    const indSelect = document.getElementById("mk-industry");
+    (state.meta.industries || []).forEach((ind) => {
+      const opt = document.createElement("option");
+      opt.value = ind.industry;
+      opt.textContent = `${ind.industry} (${ind.count})`;
+      indSelect.appendChild(opt);
+    });
+
+    let stimer = null;
+    document.getElementById("mk-search").addEventListener("input", (e) => {
+      clearTimeout(stimer);
+      stimer = setTimeout(() => {
+        state.market.q = e.target.value.trim();
+        state.market.page = 1;
+        loadMarketTable();
+      }, 200);
+    });
+
+    indSelect.addEventListener("change", (e) => {
+      state.market.industry = e.target.value;
+      state.market.page = 1;
+      loadMarketTable();
+    });
+
+    const chipAll = document.getElementById("mk-chip-all");
+    const chipInv = document.getElementById("mk-chip-inv");
+    const chipStrict = document.getElementById("mk-chip-strict");
+    const chipNoConst = document.getElementById("mk-chip-noconst");
+    const chipNoKy = document.getElementById("mk-chip-noky");
+    const chipNoEx = document.getElementById("mk-chip-noexempt");
+
+    const syncScoreChips = () => {
+      chipAll.classList.toggle("active", !state.market.investable_only && !state.market.strict_only);
+      chipInv.classList.toggle("active", state.market.investable_only && !state.market.strict_only);
+      chipStrict.classList.toggle("active", state.market.strict_only);
+    };
+
+    chipAll.addEventListener("click", () => {
+      state.market.investable_only = false;
+      state.market.strict_only = false;
+      state.market.page = 1;
+      syncScoreChips();
+      loadMarketTable();
+    });
+    chipInv.addEventListener("click", () => {
+      state.market.investable_only = true;
+      state.market.strict_only = false;
+      state.market.page = 1;
+      syncScoreChips();
+      loadMarketTable();
+    });
+    chipStrict.addEventListener("click", () => {
+      state.market.investable_only = true;
+      state.market.strict_only = true;
+      state.market.page = 1;
+      syncScoreChips();
+      loadMarketTable();
+    });
+
+    const bindToggle = (el, key) => {
+      el.addEventListener("click", () => {
+        state.market[key] = !state.market[key];
+        state.market.page = 1;
+        el.classList.toggle("active", state.market[key]);
+        loadMarketTable();
+      });
+    };
+    bindToggle(chipNoConst, "exclude_construction");
+    bindToggle(chipNoKy, "exclude_ky");
+    bindToggle(chipNoEx, "exclude_exempt");
+
+    document.querySelectorAll("#market-stocks-view th.sortable").forEach((th) => {
+      th.addEventListener("click", () => {
+        const key = th.dataset.sort;
+        if (state.market.sort === key) {
+          state.market.order = state.market.order === "desc" ? "asc" : "desc";
+        } else {
+          state.market.sort = key;
+          state.market.order = key === "stock_id" || key === "pe_ttm" ? "asc" : "desc";
+        }
+        state.market.page = 1;
+        loadMarketTable();
+      });
+    });
+
+    document.getElementById("mk-prev-btn").addEventListener("click", () => {
+      if (state.market.page > 1) {
+        state.market.page--;
+        loadMarketTable();
+      }
+    });
+    document.getElementById("mk-next-btn").addEventListener("click", () => {
+      state.market.page++;
+      loadMarketTable();
+    });
+
+    document.getElementById("mk-export-csv").addEventListener("click", exportMarketCsv);
+
+    const subStocks = document.getElementById("subtab-stocks");
+    const subInd = document.getElementById("subtab-industries");
+    const viewStocks = document.getElementById("market-stocks-view");
+    const viewInd = document.getElementById("market-industries-view");
+
+    subStocks.addEventListener("click", () => {
+      subStocks.classList.add("active");
+      subInd.classList.remove("active");
+      viewStocks.classList.remove("hidden");
+      viewInd.classList.add("hidden");
+      loadMarketTable();
+    });
+    subInd.addEventListener("click", () => {
+      subInd.classList.add("active");
+      subStocks.classList.remove("active");
+      viewInd.classList.remove("hidden");
+      viewStocks.classList.add("hidden");
+      renderIndustriesTable();
+    });
+  }
+
+  // ==================== Boot ====================
+  async function init() {
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    updatePkBadge();
+    setupSearchAutocomplete();
+    setupPkControls();
+
+    try {
+      const r = await fetch("/api/meta");
+      state.meta = await r.json();
+      document.getElementById("topbar-meta").textContent =
+        `資料期別：${state.meta.latest_ym} 營收 · ${state.meta.latest_yq} 財報（${state.meta.summary.scored_complete.toLocaleString()} 家）`;
+      renderMarketSummary();
+      setupMarketControls();
+    } catch (e) {
+      document.getElementById("topbar-meta").textContent = "無法連線至本地伺服器";
+    }
+
+    await loadStockHealth(state.currentStockId);
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

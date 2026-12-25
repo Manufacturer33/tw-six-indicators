@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>股票健檢 財務六大指標</title>
+  <meta name="description" content="依黃國華《格局：財務六大指標》全書 30 章正式規則建置之台股上市櫃基本面評分、個股健診、多檔 PK 與拍照辨識股票清單工具。" />
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="64x64" href="/static/favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="/static/favicon.svg" alt="" width="26" height="26" style="border-radius:5px;flex-shrink:0;" />
+        <span class="brand-mark">股票健檢</span>
+        <span class="brand-sub">財務六大指標</span>
+      </div>
+      <nav class="nav-tabs" aria-label="主導覽">
+        <button id="tab-btn-health" class="nav-tab active" data-tab="health" type="button">個股健診</button>
+        <button id="tab-btn-pk" class="nav-tab" data-tab="pk" type="button">
+          多檔 PK 挑強 <span id="nav-pk-count" class="pk-count-badge">0</span>
+        </button>
+        <button id="tab-btn-market" class="nav-tab" data-tab="market" type="button">全市場探索</button>
+      </nav>
+      <div id="topbar-meta" class="meta-pill tabular">載入資料期別中…</div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== TAB 1: 個股深度健診 ==================== -->
+    <section id="panel-health" class="tab-panel active">
+      <div class="card search-panel">
+        <div class="search-box-wrap">
+          <div class="search-input-group">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input
+              id="health-search-input"
+              class="text-input"
+              type="text"
+              autocomplete="off"
+              placeholder="輸入台股代號或公司名稱（例如 2330、台光電、2404、奇鋐）…"
+            />
+            <div id="health-autocomplete" class="autocomplete-list" role="listbox"></div>
+          </div>
+          <button id="health-search-btn" class="btn btn-primary" type="button">健診</button>
+        </div>
+        <div class="quick-chips">
+          <span class="quick-label">快速範例：</span>
+          <button class="chip-btn" data-quick-stock="2330" type="button">2330 台積電</button>
+          <button class="chip-btn" data-quick-stock="2383" type="button">2383 台光電（0分警示）</button>
+          <button class="chip-btn" data-quick-stock="2404" type="button">2404 漢唐（低存貨免評）</button>
+          <button class="chip-btn" data-quick-stock="3017" type="button">3017 奇鋐</button>
+          <button class="chip-btn" data-quick-stock="3653" type="button">3653 健策</button>
+          <button class="chip-btn" data-quick-stock="3034" type="button">3034 聯詠</button>
+        </div>
+      </div>
+
+      <div id="health-content">
+        <div class="empty-state"><span class="spinner"></span> 正在載入個股健診資料…</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: 多檔候選 PK 挑強 ==================== -->
+    <section id="panel-pk" class="tab-panel">
+      <div class="card">
+        <div class="section-title">
+          <span>加入候選標的（文字輸入 / 拍照或截圖上傳）</span>
+          <span class="section-note">自動依總分排序並標示各指標最優、0 分地雷與退步警示</span>
+        </div>
+
+        <div class="pk-input-grid">
+          <div>
+            <label for="pk-text-input" class="mini-stat-label" style="display:block;margin-bottom:6px;">
+              批次輸入代號或股名（可用逗號、空白、換行分隔）
+            </label>
+            <textarea
+              id="pk-text-input"
+              class="pk-textarea"
+              placeholder="例如：2330, 2383, 3034, 3653, 漢唐&#10;或從記事本／Line 直接貼上一整串清單"
+            ></textarea>
+            <div class="row-actions" style="margin-top:8px;">
+              <button id="pk-add-text-btn" class="btn btn-primary btn-sm" type="button">加入 PK 清單</button>
+              <button id="pk-replace-text-btn" class="btn btn-sm" type="button">取代目前清單</button>
+              <button id="pk-clear-btn" class="btn btn-danger-ghost btn-sm" type="button">清空清單</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="mini-stat-label" style="margin-bottom:6px;">
+              拍照或上傳看盤 App 截圖／筆記照片（自動濾除股價與成交量數字）
+            </div>
+            <div id="ocr-upload-zone" class="upload-zone" tabindex="0" role="button" aria-label="上傳圖片辨識股票清單">
+              <div class="upload-icon" aria-hidden="true">📷</div>
+              <div class="upload-title">點擊拍照、選擇圖片，或拖曳截圖至此</div>
+              <div class="upload-sub">支援 JPG / PNG / WEBP · 手機可直接開啟相機拍攝（瀏覽器本機 OCR 辨識，圖片不上傳）</div>
+              <input id="ocr-file-input" type="file" accept="image/*" class="hidden" />
+            </div>
+          </div>
+        </div>
+
+        <!-- OCR Result Review Box -->
+        <div id="ocr-result-area" class="ocr-result-box hidden"></div>
+
+        <!-- Watchlists Bar -->
+        <div class="watchlist-bar">
+          <span class="quick-label">快速組合／自存清單：</span>
+          <button class="chip-btn" data-preset="ai_leaders" type="button">AI 核心（2330/2383/3017/3653/2317/2454）</button>
+          <button class="chip-btn" data-preset="book_classics" type="button">原書經典（2330/2383/3034/8016/2404/2345）</button>
+          <span id="saved-watchlists-container" style="display:inline-flex;flex-wrap:wrap;gap:6px;"></span>
+          <button id="pk-save-wl-btn" class="btn btn-sm" type="button" style="margin-left:auto;">儲存目前清單</button>
+        </div>
+      </div>
+
+      <div id="pk-results-area" style="margin-top:16px;">
+        <div class="card empty-state">請先輸入代號、選擇快速組合，或拍照／上傳股票清單截圖開始 PK。</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 全市場探索 ==================== -->
+    <section id="panel-market" class="tab-panel">
+      <div class="card">
+        <div class="section-title">
+          <span>全市場探索與產業總覽</span>
+          <div class="sub-tabs">
+            <button id="subtab-stocks" class="sub-tab active" type="button">個股排行</button>
+            <button id="subtab-industries" class="sub-tab" type="button">產業平均（Ch.27）</button>
+          </div>
+        </div>
+
+        <div id="market-summary-strip" class="pk-summary-grid"></div>
+
+        <!-- Subview: Stocks -->
+        <div id="market-stocks-view">
+          <div class="filter-row">
+            <input id="mk-search" class="text-input" type="text" placeholder="搜尋代號／股名…" style="width:180px;flex:0 0 auto;" />
+            <select id="mk-industry" class="select-input" style="width:170px;flex:0 0 auto;">
+              <option value="">全部產業</option>
+            </select>
+            <button id="mk-chip-all" class="chip-btn active" type="button">全部已計分</button>
+            <button id="mk-chip-inv" class="chip-btn" type="button">值得投資 ≧ 3.0</button>
+            <button id="mk-chip-strict" class="chip-btn" type="button">嚴格 ≧ 3.2</button>
+            <button id="mk-chip-noconst" class="chip-btn" type="button">排除營建業</button>
+            <button id="mk-chip-noky" class="chip-btn" type="button">排除 KY 股</button>
+            <button id="mk-chip-noexempt" class="chip-btn" type="button">排除低存貨免評</button>
+            <button id="mk-export-csv" class="btn btn-sm" type="button" style="margin-left:auto;">匯出 CSV</button>
+          </div>
+
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="sticky-col sortable" data-sort="stock_id">代號 / 名稱</th>
+                  <th>產業</th>
+                  <th class="num sortable" data-sort="close_price">收盤價</th>
+                  <th class="num sortable" data-sort="pe_ttm">本益比</th>
+                  <th class="num sortable" data-sort="avg_score">總分</th>
+                  <th class="num sortable" data-sort="score_delta">較上期</th>
+                  <th class="center sortable" data-sort="rev_yoy">營收</th>
+                  <th class="center sortable" data-sort="op_margin">營益</th>
+                  <th class="center sortable" data-sort="ni_yoy">淨利</th>
+                  <th class="center sortable" data-sort="eps">EPS</th>
+                  <th class="center sortable" data-sort="inv_turnover">存貨</th>
+                  <th class="center sortable" data-sort="fcf">FCF</th>
+                  <th class="center">門檻</th>
+                  <th class="center">操作</th>
+                </tr>
+              </thead>
+              <tbody id="mk-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="pagination">
+            <div id="mk-page-info" class="tabular"></div>
+            <div class="row-actions">
+              <button id="mk-prev-btn" class="btn btn-sm" type="button">上一頁</button>
+              <button id="mk-next-btn" class="btn btn-sm" type="button">下一頁</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subview: Industries (Ch.27) -->
+        <div id="market-industries-view" class="hidden">
+          <p class="section-note" style="margin:0 0 10px;">
+            呼應原書第 27 章「以族群六大指標平均分數判斷產業景氣階段」；點擊任一產業可直接篩選該族群個股。
+          </p>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="sticky-col">產業別</th>
+                  <th class="num">家數</th>
+                  <th class="num">合格家數</th>
+                  <th class="num">合格率</th>
+                  <th class="num">平均總分</th>
+                  <th class="center">營收均值</th>
+                  <th class="center">營益均值</th>
+                  <th class="center">淨利均值</th>
+                  <th class="center">EPS均值</th>
+                  <th class="center">存貨均值</th>
+                  <th class="center">FCF均值</th>
+                </tr>
+              </thead>
+              <tbody id="ind-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

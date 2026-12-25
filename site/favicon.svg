@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect x="4" y="4" width="120" height="120" rx="25" fill="#A8222A"/>
+  <line x1="14" y1="47" x2="114" y2="47" stroke="#C24249" stroke-width="1.8"/>
+  <line x1="14" y1="81" x2="114" y2="81" stroke="#C24249" stroke-width="1.8"/>
+  <line x1="47" y1="14" x2="47" y2="114" stroke="#C24249" stroke-width="1.8"/>
+  <line x1="81" y1="14" x2="81" y2="114" stroke="#C24249" stroke-width="1.8"/>
+  <rect x="11" y="11" width="106" height="106" rx="19" fill="none" stroke="#F6E2C0" stroke-width="3.5"/>
+  <text x="64" y="88" text-anchor="middle" font-size="70" font-weight="800" font-family="'Noto Serif TC','Noto Serif CJK TC','Songti TC','PMingLiU',serif" fill="#FDF8EE">六</text>
+</svg>

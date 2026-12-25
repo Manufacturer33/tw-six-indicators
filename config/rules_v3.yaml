@@ -1,0 +1,177 @@
+version: "3.0-geju-book"
+book_source: "黃國華《格局：財務六大指標》（第44號作品集，全30章）"
+
+grade_points:
+  AA: 4
+  A: 3
+  BB: 2
+  B: 1
+  C: 0
+
+investable_gates:
+  min_avg_score_standard: 3.00
+  min_avg_score_strict: 3.20
+  review_band_low: 2.80
+  review_band_high: 3.20
+  forbid_zero_item: true
+  max_allowed_drop: 0.30  # Score_prev - Score_curr >= 0.30 triggers warning/exclusion
+
+revenue_yoy:
+  merge_jan_feb: true
+  hold_dec_grade_in_feb_before_feb_rev: true
+  window_periods: 6
+  aa_min_avg_pct: 25.0
+  a1_min_avg_pct: 10.0
+  a1_max_avg_pct: 25.0
+  a2_max_rel_drop: 0.50
+  b_consecutive_decreases: 3  # 3 transitions across last 4 periods
+
+operating_margin:
+  window_quarters: 4
+  max_stable_rel_drop: 0.20
+  aa1_min_avg_pct: 15.0
+  aa2_a1_min_avg_pct: 10.0
+  a2_b2_min_avg_pct: 5.0
+
+net_income_yoy:
+  window_quarters: 4
+  force_negative_when_raw_ni_nonpositive: true
+  aa2_super_growth_pct: 50.0
+  a_max_rel_drop: 0.50
+  b2_min_negative_quarters: 2
+
+eps_ttm:
+  window_quarters: 4
+  aa_min_ntd: 5.0
+  a_min_ntd: 3.0
+  bb_min_ntd: 1.0
+  b_min_ntd: 0.0
+  downgrade_to_b_on_latest_q_loss: true
+
+inventory_turnover:
+  window_quarters: 4
+  max_stable_rel_drop: 0.20
+  aa_min_avg_turns: 1.5
+  low_inventory_exemption:
+    latest_q_inv_to_rev_max: 0.04   # Ch.19 p.106: 最近一季存貨 / 最近一季營收 < 4%
+    annual_inv_to_rev_max: 0.01     # Ch.19 p.106: 最近一年底存貨 / 年營收 < 1%
+    book_p107_exempt_codes:
+      - "6131"
+      - "1439"
+      - "1516"
+      - "2227"
+      - "2471"
+      - "2546"
+      - "2610"
+      - "2617"
+      - "2636"
+      - "2643"
+      - "2701"
+      - "2706"
+      - "2731"
+      - "2743"
+      - "2745"
+      - "2904"
+      - "3083"
+      - "3130"
+      - "3264"
+      - "3289"
+      - "3529"
+      - "3546"
+      - "3567"
+      - "3587"
+      - "3629"
+      - "4152"
+      - "4157"
+      - "4174"
+      - "4529"
+      - "4550"
+      - "4803"
+      - "4946"
+      - "4953"
+      - "4994"
+      - "5364"
+      - "5516"
+      - "5601"
+      - "5604"
+      - "5607"
+      - "5609"
+      - "5706"
+      - "6101"
+      - "6169"
+      - "6231"
+      - "6404"
+      - "6482"
+      - "6492"
+      - "6542"
+      - "6625"
+      - "6643"
+      - "8077"
+      - "8367"
+      - "8472"
+      - "8473"
+      - "8497"
+      - "2516"
+      - "5201"
+      - "6690"
+      - "5287"
+      - "3687"
+      - "6183"
+      - "2719"
+      - "6516"
+      - "2724"
+      - "2702"
+      - "8422"
+      - "2543"
+      - "8433"
+      - "1535"
+      - "8446"
+      - "9928"
+      - "6592"
+      - "5209"
+      - "8934"
+      - "8926"
+      - "6561"
+      - "3086"
+      - "8477"
+      - "8462"
+      - "6179"
+      - "2404"
+      - "9933"
+      - "2642"
+      - "8066"
+      - "6596"
+      - "6172"
+      - "6624"
+      - "6533"
+      - "2712"
+      - "8476"
+      - "5344"
+      - "2612"
+      - "2608"
+      - "9943"
+      - "5478"
+      - "2736"
+      - "6111"
+      - "2607"
+      - "5704"
+      - "5203"
+      - "2752"
+      - "5210"
+      - "1259"
+      - "2707"
+      - "2616"
+      - "6180"
+      - "5703"
+
+free_cash_flow:
+  window_quarters: 6
+  short_window_quarters: 4
+  definition: "operating_cash_flow + investing_cash_flow"
+
+auxiliary_warnings_ch22_23:
+  capital_dilution_yoy_pct: 5.0
+  non_op_to_pretax_ratio: 0.40
+  non_ppe_noncurrent_to_capital_ratio: 2.0
+  non_ppe_noncurrent_yoy_surge: 0.40
+  low_ocf_to_ni_ratio_on_heavy_ppe: 0.70

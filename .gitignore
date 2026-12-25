@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+# 原書數位化內容（版權）不公開
+book/
+# 大型 / 本機資料庫與回測資料
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/raw/
+data/backtest_10y_results.json
+data/scored_market.json

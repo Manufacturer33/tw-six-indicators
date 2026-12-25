@@ -1,0 +1,81 @@
+name: Refresh Market Data & Deploy Pages
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 10:00 Taiwan time on 11th & 16th of each month (after revenue & quarterly report deadlines)
+    - cron: '0 2 11,16 * *'
+    # 09:00 Taiwan time every Sunday (closing prices & P/E)
+    - cron: '0 1 * * 0'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  refresh-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch official data, score market & build static site
+        run: |
+          python3 src/fetcher.py
+          python3 src/scorer.py
+          python3 tools/build_site.py
+
+      - name: Validate generated site data
+        run: |
+          python3 - << 'EOF'
+          import json
+          with open("site/data/scored_market.json", encoding="utf-8") as f:
+              data = json.load(f)
+          sc = data.get("summary", {}).get("scored_complete", 0)
+          ym = data.get("latest_ym")
+          yq = data.get("latest_yq")
+          print(f"Validated: latest_ym={ym}, latest_yq={yq}, scored_complete={sc}")
+          assert sc >= 1000, f"scored_complete too low ({sc}); aborting publish"
+          EOF
+
+      - name: Commit updated data JSON if changed
+        run: |
+          if ! git diff --quiet -- site/data/scored_market.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add site/data/scored_market.json
+            git commit -m "chore: refresh market data"
+            git push origin main
+          else
+            echo "No changes in site/data/scored_market.json"
+          fi
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+          include-hidden-files: true
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
