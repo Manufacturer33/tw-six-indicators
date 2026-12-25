@@ -1,9 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect x="4" y="4" width="120" height="120" rx="25" fill="#A8222A"/>
-  <line x1="14" y1="47" x2="114" y2="47" stroke="#C24249" stroke-width="1.8"/>
-  <line x1="14" y1="81" x2="114" y2="81" stroke="#C24249" stroke-width="1.8"/>
-  <line x1="47" y1="14" x2="47" y2="114" stroke="#C24249" stroke-width="1.8"/>
-  <line x1="81" y1="14" x2="81" y2="114" stroke="#C24249" stroke-width="1.8"/>
-  <rect x="11" y="11" width="106" height="106" rx="19" fill="none" stroke="#F6E2C0" stroke-width="3.5"/>
-  <text x="64" y="88" text-anchor="middle" font-size="70" font-weight="800" font-family="'Noto Serif TC','Noto Serif CJK TC','Songti TC','PMingLiU',serif" fill="#FDF8EE">六</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="6" y1="4" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E6AD0" />
+      <stop offset="55%" stop-color="#1452A3" />
+      <stop offset="100%" stop-color="#0C3570" />
+    </linearGradient>
+  </defs>
+
+  <!-- Institutional Navy Squircle (matching stock-lottery) -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bgGrad)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5" />
+
+  <!-- Subtle depth shadow under character -->
+  <path d="M46.70 19.82C46.25 23.07 45.18 27.57 44.25 30.46L48.35 31.49C49.41 28.77 50.62 24.63 51.73 20.89ZM29.77 21.15C30.66 24.41 31.42 28.73 31.55 31.58L36.05 30.51C35.83 27.70 35.03 23.52 34.00 20.22ZM13.03 24.81V28.82H26.12V24.81ZM13.03 30.82V34.87H26.12V30.82ZM27.81 32.73V37.77H37.66V53.00H42.91V37.77H52.76V32.73H42.91V18.39H51.95V13.41H29.37V18.39H37.66V32.73ZM15.74 12.96C16.63 14.65 17.75 16.92 18.37 18.57H11.24V22.80H27.95V18.57H19.84L22.60 16.97C21.93 15.32 20.64 12.87 19.48 11.00ZM13.07 37.01V52.42H17.21V50.55H26.21V37.01ZM17.21 41.24H21.93V46.27H17.21Z" transform="translate(0 1.4)" fill="#071D40" fill-opacity="0.32" />
+
+  <!-- Crisp Bold Traditional Chinese '評' (Noto Sans CJK TC Bold vector outline) -->
+  <path d="M46.70 19.82C46.25 23.07 45.18 27.57 44.25 30.46L48.35 31.49C49.41 28.77 50.62 24.63 51.73 20.89ZM29.77 21.15C30.66 24.41 31.42 28.73 31.55 31.58L36.05 30.51C35.83 27.70 35.03 23.52 34.00 20.22ZM13.03 24.81V28.82H26.12V24.81ZM13.03 30.82V34.87H26.12V30.82ZM27.81 32.73V37.77H37.66V53.00H42.91V37.77H52.76V32.73H42.91V18.39H51.95V13.41H29.37V18.39H37.66V32.73ZM15.74 12.96C16.63 14.65 17.75 16.92 18.37 18.57H11.24V22.80H27.95V18.57H19.84L22.60 16.97C21.93 15.32 20.64 12.87 19.48 11.00ZM13.07 37.01V52.42H17.21V50.55H26.21V37.01ZM17.21 41.24H21.93V46.27H17.21Z" fill="#FFFFFF" />
 </svg>
