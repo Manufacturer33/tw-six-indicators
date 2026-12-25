@@ -718,7 +718,134 @@ html, body {
 
 .trajectory-chart {
   width: 100%;
-  height: 170px;
+  height: auto;
+  max-height: 230px;
+  display: block;
+}
+
+/* History Score Changes Card */
+.history-card {
+  margin-top: 16px;
+}
+
+.history-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.history-header-left {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.history-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.history-toggle {
+  display: inline-flex;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.history-toggle-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+
+.history-toggle-btn:hover {
+  color: var(--navy);
+}
+
+.history-toggle-btn.active {
+  background: var(--navy);
+  color: #fff;
+}
+
+.history-table-wrap {
+  margin-top: 12px;
+}
+
+.history-table {
+  font-size: 12px;
+}
+
+.history-table th,
+.history-table td {
+  padding: 7px 6px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.history-table td.hist-center,
+.history-table th.hist-center {
+  text-align: center;
+}
+
+.history-table tr.hist-row-qtr td {
+  border-top: 1.5px solid #cbd5e1;
+}
+
+.history-table tr.hist-row-latest {
+  background: #f8fafc;
+}
+
+.hist-qtr-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 4px;
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  vertical-align: middle;
+}
+
+.hist-cell-changed.grade-up {
+  background: rgba(11, 104, 74, 0.08);
+  border-radius: 5px;
+}
+
+.hist-cell-changed.grade-down {
+  background: rgba(176, 32, 43, 0.08);
+  border-radius: 5px;
+}
+
+.grade-arrow-up {
+  color: var(--g-aa-fg);
+  font-weight: 800;
+  font-size: 11px;
+  margin-left: 2px;
+}
+
+.grade-arrow-down {
+  color: var(--g-c-fg);
+  font-weight: 800;
+  font-size: 11px;
+  margin-left: 2px;
 }
 
 .bench-list {

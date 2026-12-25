@@ -758,9 +758,10 @@ def evaluate_ch22_23_warnings(q_all: List[dict], cfg: dict) -> List[Dict[str, st
     return warnings
 
 
-def build_checkpoints(latest_ym: str, latest_yq: str) -> List[Tuple[str, str, str]]:
+def build_checkpoints(latest_ym: str, latest_yq: str, count: int = 12) -> List[Tuple[str, str, str]]:
     """
-    Generate 6 realistic chronological evaluation checkpoints ending at (latest_ym, latest_yq).
+    Generate rolling chronological evaluation checkpoints ending at (latest_ym, latest_yq).
+    Defaults to 12 checkpoints (~1 year / 5 quarters).
     Taiwan statutory deadlines:
       - Q1 report out by May 15 -> used by May, Jun, Jul revenues
       - Q2 report out by Aug 14 -> used by Aug, Sep, Oct(early Nov) or Jul..Sep
@@ -794,7 +795,7 @@ def build_checkpoints(latest_ym: str, latest_yq: str) -> List[Tuple[str, str, st
 
     pts = []
     cy, cm = yr, mo
-    while len(pts) < 6:
+    while len(pts) < count:
         if cm == 1:
             # Remember Jan alone isn't an evaluation step; jump back to Dec
             cy -= 1

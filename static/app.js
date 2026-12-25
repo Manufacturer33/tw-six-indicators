@@ -10,6 +10,8 @@
     { key: "fcf", short: "FCF", name: "自由現金流量", periodNote: "近六季（百萬元）" },
   ];
 
+  const GRADE_RANK = { AA: 4, A: 3, BB: 2, B: 1, C: 0 };
+
   const PRESETS = {
     ai_leaders: ["2330", "2383", "3017", "3653", "2317", "2454"],
     book_classics: ["2330", "2383", "3034", "8016", "2404", "2345"],
@@ -22,6 +24,7 @@
     meta: null,
     activeTab: "health",
     currentStockId: "2330",
+    historyMode: "all",
     pkIds: loadJson(LS_PK_KEY, ["2330", "2383", "3017", "3653", "2404"]),
     savedWatchlists: loadJson(LS_WL_KEY, []),
     ocrDraft: null,
@@ -190,15 +193,25 @@
     </svg></div>`;
   }
 
+  function getHistoryRows(history, mode) {
+    if (!history || !history.length) return [];
+    if (mode !== "quarterly") return history;
+    const latestByYq = new Map();
+    for (const h of history) {
+      latestByYq.set(h.yq, h);
+    }
+    return Array.from(latestByYq.values());
+  }
+
   function renderTrajectorySvg(history) {
     if (!history || !history.length) return "";
-    const W = 580, H = 172;
-    const padL = 42, padR = 62, padT = 24, padB = 30;
+    const W = 760, H = 212;
+    const padL = 42, padR = 66, padT = 34, padB = 44;
     const yMin = 0, yMax = 4.5;
     const innerW = W - padL - padR;
     const innerH = H - padT - padB;
     const yOf = (v) => padT + ((yMax - v) / (yMax - yMin)) * innerH;
-    const xOf = (i) => history.length === 1 ? padL + innerW / 2 : padL + 10 + (i / (history.length - 1)) * (innerW - 20);
+    const xOf = (i) => history.length === 1 ? padL + innerW / 2 : padL + 16 + (i / (history.length - 1)) * (innerW - 32);
 
     const gridLines = [0, 1, 2, 3, 4].map((gv) => {
       const y = yOf(gv).toFixed(1);
@@ -207,29 +220,144 @@
               <text x="${padL - 8}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="${isGate ? "#0b684a" : "#7c8798"}" font-weight="${isGate ? 700 : 400}">${gv.toFixed(1)}</text>`;
     }).join("");
 
+    // Vertical quarter-release dividers & top pill badges
+    const qDividers = [];
+    for (let i = 1; i < history.length; i++) {
+      if (history[i].yq !== history[i - 1].yq) {
+        const x = ((xOf(i - 1) + xOf(i)) / 2).toFixed(1);
+        const qShort = history[i].yq.replace(/^20/, "");
+        qDividers.push(
+          `<line x1="${x}" y1="${padT - 8}" x2="${x}" y2="${H - padB}" stroke="#93c5fd" stroke-width="1.2" stroke-dasharray="3,3" />
+           <rect x="${(Number(x) - 18).toFixed(1)}" y="7" width="36" height="16" rx="8" fill="#e0f2fe" stroke="#bae6fd" stroke-width="1" />
+           <text x="${x}" y="18.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0369a1">${esc(qShort)}</text>`
+        );
+      }
+    }
+
     const pts = history
-      .map((h, i) => ({ x: xOf(i), y: h.avg_score !== null ? yOf(h.avg_score) : null, h }))
+      .map((h, i) => ({ x: xOf(i), y: h.avg_score !== null ? yOf(h.avg_score) : null, h, i }))
       .filter((p) => p.y !== null);
 
     const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
     const dots = pts.map((p) => {
       const col = p.h.avg_score >= 3.0 && !p.h.has_zero_item ? "#0b684a" : (p.h.has_zero_item ? "#b0202b" : "#14243b");
-      const labelY = p.h.avg_score >= 3.7 ? p.y - 10 : Math.max(13, p.y - 10);
-      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.8" fill="${col}" stroke="#fff" stroke-width="1.8" />
-              <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="${col}">${p.h.avg_score.toFixed(2)}</text>`;
+      const labelY = Math.max(padT + 10, p.y - 10);
+      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.6" fill="${col}" stroke="#fff" stroke-width="1.8" />
+              <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${col}">${p.h.avg_score.toFixed(2)}</text>`;
     }).join("");
 
-    const xLabels = history.map((h, i) =>
-      `<text x="${xOf(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#64748b">${esc(h.label.replace(/^20/, ""))}</text>`
-    ).join("");
+    const xLabels = history.map((h, i) => {
+      const x = xOf(i).toFixed(1);
+      const revShort = h.label.replace(/^20/, "").replace("01-02", "1-2");
+      const qShort = h.yq.replace(/^20/, "");
+      const qChanged = i > 0 && h.yq !== history[i - 1].yq;
+      return `<text x="${x}" y="${H - 22}" text-anchor="middle" font-size="10.5" fill="#475569" font-weight="${qChanged ? 700 : 500}">${esc(revShort)}</text>
+              <text x="${x}" y="${H - 8}" text-anchor="middle" font-size="9.5" fill="${qChanged ? "#0369a1" : "#94a3b8"}" font-weight="${qChanged ? 700 : 400}">${esc(qShort)}</text>`;
+    }).join("");
 
-    return `<svg class="trajectory-chart" viewBox="0 0 ${W} ${H}" width="100%" height="100%">
+    return `<svg class="trajectory-chart" viewBox="0 0 ${W} ${H}" width="100%">
       ${gridLines}
+      ${qDividers.join("")}
       <text x="${W - padR + 8}" y="${(yOf(3) + 4).toFixed(1)}" text-anchor="start" font-size="10" font-weight="600" fill="#0b684a">3.0 門檻</text>
       <path d="${pathD}" fill="none" stroke="#14243b" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
       ${dots}
       ${xLabels}
     </svg>`;
+  }
+
+  function renderHistorySection(s, mode = "all") {
+    const allHist = s.history || [];
+    if (!allHist.length) return "";
+    const rows = getHistoryRows(allHist, mode);
+    const qtrCount = new Set(allHist.map((h) => h.yq)).size;
+
+    const tableRowsHtml = [...rows].reverse().map((h, revIdx) => {
+      const chronoIdx = rows.length - 1 - revIdx;
+      const prev = chronoIdx > 0 ? rows[chronoIdx - 1] : null;
+      const delta = (prev && h.avg_score !== null && prev.avg_score !== null)
+        ? Number((h.avg_score - prev.avg_score).toFixed(2))
+        : null;
+      const isQtrSwitch = Boolean(prev && h.yq !== prev.yq);
+      const isLatest = revIdx === 0;
+
+      let statusTag;
+      if (h.avg_score === null || h.avg_score === undefined) {
+        statusTag = `<span class="tag">資料不足</span>`;
+      } else if (h.has_zero_item) {
+        statusTag = `<span class="tag tag-fail">含C</span>`;
+      } else if (delta !== null && delta <= -0.2999) {
+        statusTag = `<span class="tag tag-fail">退步≧0.3</span>`;
+      } else if (h.avg_score >= 3.0) {
+        statusTag = `<span class="tag tag-pass">合格</span>`;
+      } else {
+        statusTag = `<span class="tag">未達3.0</span>`;
+      }
+
+      const indCells = INDICATOR_META.map((im) => {
+        const g = (h.grades || {})[im.key];
+        const pg = prev ? (prev.grades || {})[im.key] : null;
+        const rk = GRADE_RANK[g];
+        const prk = GRADE_RANK[pg];
+        let cls = "hist-center";
+        let arrow = "";
+        if (prev && rk !== undefined && prk !== undefined && rk !== prk) {
+          if (rk > prk) {
+            cls = "hist-center hist-cell-changed grade-up";
+            arrow = `<span class="grade-arrow-up" title="較前一期 ${esc(pg)} → ${esc(g)}">↑</span>`;
+          } else {
+            cls = "hist-center hist-cell-changed grade-down";
+            arrow = `<span class="grade-arrow-down" title="較前一期 ${esc(pg)} → ${esc(g)}">↓</span>`;
+          }
+        }
+        return `<td class="${cls}">${gradeBadge(g)}${arrow}</td>`;
+      }).join("");
+
+      const trCls = [
+        isLatest ? "hist-row-latest" : "",
+        (mode === "all" && isQtrSwitch) ? "hist-row-qtr" : "",
+      ].filter(Boolean).join(" ");
+
+      return `<tr class="${trCls}">
+        <td class="tabular" style="font-weight:${isLatest ? 700 : 500};">${esc(h.label)}</td>
+        <td class="tabular">${esc(h.yq)}${mode === "all" && isQtrSwitch ? `<span class="hist-qtr-badge">季報更新</span>` : ""}</td>
+        <td class="num tabular" style="font-weight:700;color:${h.avg_score !== null && h.avg_score >= 3.0 && !h.has_zero_item ? "var(--g-aa-fg)" : (h.has_zero_item ? "var(--g-c-fg)" : "var(--navy)")};">${h.avg_score !== null ? h.avg_score.toFixed(2) : "—"}</td>
+        <td class="num tabular">${fmtDelta(delta)}</td>
+        ${indCells}
+        <td class="hist-center">${statusTag}</td>
+      </tr>`;
+    }).join("");
+
+    return `
+      <div class="history-header-row">
+        <div class="history-header-left">
+          <span class="history-title">歷次營收與財報分數變化</span>
+          <span class="section-note">依台股法定公告時點滾動還原 · 虛線標記為季報切換</span>
+        </div>
+        <div class="history-toggle" role="group" aria-label="切換歷史期別">
+          <button type="button" class="history-toggle-btn ${mode === "all" ? "active" : ""}" data-hist-mode="all">全部 ${allHist.length} 期（月營收＋季報）</button>
+          <button type="button" class="history-toggle-btn ${mode === "quarterly" ? "active" : ""}" data-hist-mode="quarterly">僅看季報變化（${qtrCount} 季）</button>
+        </div>
+      </div>
+      ${renderTrajectorySvg(rows)}
+      <div class="history-table-wrap">
+        <div class="section-note" style="margin-bottom:6px;font-weight:600;color:var(--navy);">歷次營收與財報分數變化明細（由新到舊，↑↓ 表示較前一期評等升降）</div>
+        <div class="table-scroll">
+          <table class="data-table history-table">
+            <thead>
+              <tr>
+                <th>營收期別</th>
+                <th>財報季度</th>
+                <th class="num">總分</th>
+                <th class="num">變化</th>
+                ${INDICATOR_META.map((im) => `<th class="hist-center">${esc(im.short)}</th>`).join("")}
+                <th class="hist-center">狀態</th>
+              </tr>
+            </thead>
+            <tbody>${tableRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
   }
 
   // ==================== TAB 1: Stock Health Check ====================
@@ -422,7 +550,8 @@
             </div>
             <div>
               <div class="score-big">${s.avg_score !== null ? s.avg_score.toFixed(2) : "—"}</div>
-              <div class="score-delta">較上期 ${fmtDelta(s.score_delta)}</div>
+              <div class="score-delta">較上期營收 ${fmtDelta(s.score_delta)}</div>
+              ${s.qoq_delta !== null && s.qoq_delta !== undefined ? `<div class="score-delta" style="margin-top:2px;">較上季財報 ${fmtDelta(s.qoq_delta)}</div>` : ""}
             </div>
           </div>
         </div>
@@ -445,24 +574,17 @@
         ${warnHtml}
       </div>
 
+      ${(s.history && s.history.length) ? `<div id="health-history-card" class="card history-card">${renderHistorySection(s, state.historyMode)}</div>` : ""}
+
       <div style="margin-top:16px;" class="indicators-grid">
         ${indCardsHtml}
       </div>
 
-      <div class="two-col-split">
-        <div class="card">
-          <div class="section-title">
-            <span>近六期評分軌跡</span>
-            <span class="section-note">依台股法定財報公告時點滾動計算</span>
-          </div>
-          ${renderTrajectorySvg(s.history)}
+      <div class="card" style="margin-top:16px;">
+        <div class="section-title">
+          <span>同業基準對照（Ch.27）</span>
         </div>
-        <div class="card">
-          <div class="section-title">
-            <span>同業基準對照（Ch.27）</span>
-          </div>
-          ${benchHtml}
-        </div>
+        ${benchHtml}
       </div>
 
       <div class="card" style="margin-top:16px;">
@@ -491,6 +613,21 @@
         </div>
       </div>
     `;
+
+    const bindHistoryToggle = () => {
+      const card = document.getElementById("health-history-card");
+      if (!card) return;
+      card.querySelectorAll("[data-hist-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nextMode = btn.getAttribute("data-hist-mode");
+          if (nextMode === state.historyMode) return;
+          state.historyMode = nextMode;
+          card.innerHTML = renderHistorySection(s, state.historyMode);
+          bindHistoryToggle();
+        });
+      });
+    };
+    bindHistoryToggle();
 
     document.getElementById("health-add-pk-btn").addEventListener("click", () => {
       if (state.pkIds.includes(s.stock_id)) {
