@@ -244,6 +244,8 @@
     const industry = p.get("industry") || "";
     const minScoreRaw = p.get("min_score");
     const minScore = minScoreRaw === null || minScoreRaw === "" ? null : parseFloat(minScoreRaw);
+    const minUpsideRaw = p.get("min_upside");
+    const minUpside = minUpsideRaw === null || minUpsideRaw === "" ? null : parseFloat(minUpsideRaw);
     const f = {
       investable_only: truthy(p.get("investable_only")),
       strict_only: truthy(p.get("strict_only")),
@@ -266,6 +268,10 @@
       if (f.investable_only && !s.investable) continue;
       if (f.strict_only && !s.investable_strict) continue;
       if (f.sweet_spot_only && !((s.valuation || {}).sweet_spot)) continue;
+      if (minUpside !== null && !Number.isNaN(minUpside)) {
+        const upV = (s.valuation || {}).upside_pct;
+        if (upV === null || upV === undefined || upV < minUpside) continue;
+      }
       if (f.exclude_construction && s.is_construction) continue;
       if (f.exclude_ky && s.is_ky) continue;
       if (f.exclude_exempt && s.active_indicators === 5) continue;
@@ -287,6 +293,10 @@
       if (sort === "val_pos_pct") {
         const vpos = (s.valuation || {}).band_pos_pct;
         return [present(vpos), has(vpos) ? vpos : reverse ? -999999 : 999999, s.stock_id];
+      }
+      if (sort === "val_upside_pct") {
+        const vup = (s.valuation || {}).upside_pct;
+        return [present(vup), has(vup) ? vup : reverse ? -999999 : 999999, s.stock_id];
       }
       if (sort === "close_price") return [present(s.close_price), has(s.close_price) ? s.close_price : -1, s.stock_id];
       if (sort === "eps_ttm") return [present(s.eps_ttm), has(s.eps_ttm) ? s.eps_ttm : -999, s.stock_id];

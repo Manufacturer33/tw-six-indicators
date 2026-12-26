@@ -290,6 +290,7 @@ def api_market(
     q: str = Query("", max_length=40),
     industry: str = Query(""),
     min_score: Optional[float] = Query(None),
+    min_upside: Optional[float] = Query(None),
     investable_only: bool = Query(False),
     strict_only: bool = Query(False),
     sweet_spot_only: bool = Query(False),
@@ -319,6 +320,10 @@ def api_market(
             continue
         if sweet_spot_only and not (s.get("valuation") or {}).get("sweet_spot"):
             continue
+        if min_upside is not None:
+            up_v = (s.get("valuation") or {}).get("upside_pct")
+            if up_v is None or up_v < min_upside:
+                continue
         if exclude_construction and s.get("is_construction"):
             continue
         if exclude_ky and s.get("is_ky"):
@@ -352,6 +357,9 @@ def api_market(
             return (present(v), v if v is not None else (999999 if not reverse else -1), s["stock_id"])
         if sort == "val_pos_pct":
             v = (s.get("valuation") or {}).get("band_pos_pct")
+            return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
+        if sort == "val_upside_pct":
+            v = (s.get("valuation") or {}).get("upside_pct")
             return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
         if sort == "close_price":
             v = s.get("close_price")

@@ -38,6 +38,7 @@
       investable_only: false,
       strict_only: false,
       sweet_spot_only: false,
+      min_upside: "",
       exclude_construction: false,
       exclude_ky: false,
       exclude_exempt: false,
@@ -494,7 +495,7 @@
         ? Number(((px - targetLow) / (targetHigh - targetLow) * 100).toFixed(1))
         : 50.0;
       const riskAbs = Math.abs(Math.min(0, downsidePct));
-      rewardRisk = upsidePct > 0 ? (riskAbs >= 1.0 ? Number((upsidePct / riskAbs).toFixed(2)) : 9.99) : 0.0;
+      rewardRisk = upsidePct > 0 ? (riskAbs >= 1.0 ? Number((upsidePct / riskAbs).toFixed(2)) : null) : 0.0;
 
       if (bandPosPct <= 33) {
         zone = "CHEAP";
@@ -551,7 +552,7 @@
       return `
         <div class="val-header-row">
           <div class="val-title-group">
-            <span class="val-title">預估 EPS 與歷史本益比區間評價（江興鍛法）</span>
+            <span class="val-title">預估 EPS 與歷史本益比區間評價</span>
             <span class="val-conf-badge val-conf-NA">${esc(v.confidence_label || "資料不足")}</span>
           </div>
         </div>
@@ -564,6 +565,19 @@
     const epsDiff = (s.eps_ttm !== null && s.eps_ttm !== undefined && Math.abs(s.eps_ttm) >= 0.05)
       ? ((lv.estEps - s.eps_ttm) / Math.abs(s.eps_ttm) * 100)
       : null;
+
+    let rrDisplay = "—";
+    if (lv.upsidePct !== null && lv.downsidePct !== null) {
+      if (lv.upsidePct <= 0) {
+        rrDisplay = "0.00x（已逾高點 H）";
+      } else if (lv.downsidePct >= 0) {
+        rrDisplay = "無下檔（現價低於 L）";
+      } else if (Math.abs(lv.downsidePct) < 1.0) {
+        rrDisplay = ">10x（貼近低點 L）";
+      } else {
+        rrDisplay = `${(lv.upsidePct / Math.abs(lv.downsidePct)).toFixed(2)}x`;
+      }
+    }
 
     let gaugeHtml = "";
     if (lv.targetLow !== null && lv.targetHigh !== null && lv.bandPosPct !== null) {
@@ -599,7 +613,7 @@
     } else {
       gaugeHtml = `
         <div class="val-gauge-box" style="color:var(--g-c-fg);font-size:12.5px;font-weight:600;">
-          此標的目前預估 EPS 為 ${lv.estEps.toFixed(2)} 元（虧損或缺乏足夠正獲利歷史本益比區間），依江興鍛評價規範不適用本益比目標價法，避免落入價值陷阱。
+          此標的目前預估 EPS 為 ${lv.estEps.toFixed(2)} 元（虧損或缺乏足夠正獲利歷史本益比區間），不適用本益比目標價法，避免落入價值陷阱。
         </div>`;
     }
 
@@ -644,7 +658,7 @@
     return `
       <div class="val-header-row">
         <div class="val-title-group">
-          <span class="val-title">預估 EPS 與歷史本益比區間評價（江興鍛法）</span>
+          <span class="val-title">預估 EPS 與歷史本益比區間評價</span>
           <span class="val-conf-badge val-conf-${esc(v.confidence)}">${esc(v.confidence_label)}</span>
           ${v.sweet_spot && !lv.isCustom ? `<span class="tag tag-pass">★ 雙軸甜蜜點</span>` : ""}
           ${lv.isCustom ? `<span class="tag tag-warn">✎ 已套用主觀微調</span><button type="button" class="btn btn-sm" id="val-reset-custom-btn" style="padding:2px 8px;font-size:11px;">還原預設</button>` : ""}
@@ -686,7 +700,7 @@
           <div class="val-kpi-main" style="font-size:18px;">
             ${lv.upsidePct !== null ? `<span style="color:${lv.upsidePct >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${lv.upsidePct >= 0 ? "+" : ""}${lv.upsidePct.toFixed(1)}%</span> <span style="color:var(--text-light);font-weight:400;">/</span> <span style="color:${lv.downsidePct < 0 ? "var(--g-c-fg)" : "var(--g-aa-fg)"};">${lv.downsidePct >= 0 ? "+" : ""}${lv.downsidePct.toFixed(1)}%</span>` : "—"}
           </div>
-          <div class="val-kpi-sub">報酬風險比 ${lv.rewardRisk !== null ? `${lv.rewardRisk.toFixed(2)}x` : "—"}</div>
+          <div class="val-kpi-sub">報酬風險比 ${rrDisplay}</div>
         </div>
       </div>
 
@@ -992,7 +1006,7 @@
                 <div class="mini-stat-val">${fmtNum(chHero.est_eps, 2)} 元 / ${chHero.forward_pe !== null ? `${fmtNum(chHero.forward_pe, 1)}x` : "—"}</div>
               </div>
               <div>
-                <div class="mini-stat-label">江興鍛估值位階</div>
+                <div class="mini-stat-label">估值區間位階</div>
                 <div class="mini-stat-val" style="padding-top:2px;">${valZoneBadge(vHero.zone, vHero.zone_label, vHero.band_pos_pct)}</div>
               </div>` : ""}
               <div>
@@ -1670,7 +1684,7 @@
                 <th class="sticky-col">排名 / 標的</th>
                 <th class="num">股價</th>
                 <th class="num">本益比</th>
-                <th class="num" title="江興鍛法預估全年 EPS 計算之預估本益比">預估PE</th>
+                <th class="num" title="依預估全年 EPS 計算之預估本益比">預估PE</th>
                 <th class="center" title="現價在近5年去極端歷史本益比區間的位階">估值位階</th>
                 <th class="num">平均分</th>
                 <th class="num">較上期</th>
