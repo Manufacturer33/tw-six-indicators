@@ -72,6 +72,8 @@ load_data()
 
 def compact_stock(s: Dict[str, Any]) -> Dict[str, Any]:
     items = s.get("items", {})
+    val = s.get("valuation") or {}
+    ch = val.get("curr_horizon") or {}
     return {
         "stock_id": s["stock_id"],
         "name": s["name"],
@@ -84,6 +86,15 @@ def compact_stock(s: Dict[str, Any]) -> Dict[str, Any]:
         "close_price": s.get("close_price"),
         "pe_ttm": s.get("pe_ttm"),
         "eps_ttm": s.get("eps_ttm"),
+        "est_eps": ch.get("est_eps"),
+        "est_year": ch.get("year"),
+        "forward_pe": ch.get("forward_pe"),
+        "val_pos_pct": val.get("band_pos_pct"),
+        "val_upside_pct": val.get("upside_pct"),
+        "val_zone": val.get("zone", "NA"),
+        "val_zone_label": val.get("zone_label", "—"),
+        "val_conf": val.get("confidence", "NA"),
+        "val_sweet_spot": bool(val.get("sweet_spot", False)),
         "avg_score": s.get("avg_score"),
         "prev_score": s.get("prev_score"),
         "score_delta": s.get("score_delta"),
@@ -281,6 +292,7 @@ def api_market(
     min_score: Optional[float] = Query(None),
     investable_only: bool = Query(False),
     strict_only: bool = Query(False),
+    sweet_spot_only: bool = Query(False),
     exclude_construction: bool = Query(False),
     exclude_ky: bool = Query(False),
     exclude_exempt: bool = Query(False),
@@ -305,6 +317,8 @@ def api_market(
             continue
         if strict_only and not s.get("investable_strict"):
             continue
+        if sweet_spot_only and not (s.get("valuation") or {}).get("sweet_spot"):
+            continue
         if exclude_construction and s.get("is_construction"):
             continue
         if exclude_ky and s.get("is_ky"):
@@ -320,28 +334,38 @@ def api_market(
 
     reverse = (order.lower() != "asc")
 
+    def present(v):
+        return (v is not None) if reverse else (v is None)
+
     def sort_key(s):
         if sort == "avg_score":
             v = s.get("avg_score")
-            return (v is not None, v if v is not None else -999, s.get("score_delta") or -999)
+            return (present(v), v if v is not None else -999, s.get("score_delta") or -999, s["stock_id"])
         if sort == "score_delta":
             v = s.get("score_delta")
-            return (v is not None, v if v is not None else -999, s.get("avg_score") or -999)
+            return (present(v), v if v is not None else -999, s.get("avg_score") or -999, s["stock_id"])
         if sort == "pe_ttm":
             v = s.get("pe_ttm")
-            return (v is not None, v if v is not None else (999999 if not reverse else -1))
+            return (present(v), v if v is not None else (999999 if not reverse else -1), s["stock_id"])
+        if sort == "forward_pe":
+            v = ((s.get("valuation") or {}).get("curr_horizon") or {}).get("forward_pe")
+            return (present(v), v if v is not None else (999999 if not reverse else -1), s["stock_id"])
+        if sort == "val_pos_pct":
+            v = (s.get("valuation") or {}).get("band_pos_pct")
+            return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
         if sort == "close_price":
             v = s.get("close_price")
-            return (v is not None, v if v is not None else -1)
+            return (present(v), v if v is not None else -1, s["stock_id"])
         if sort == "eps_ttm":
             v = s.get("eps_ttm")
-            return (v is not None, v if v is not None else -999)
+            return (present(v), v if v is not None else -999, s["stock_id"])
         if sort == "stock_id":
             return s["stock_id"]
         if sort in ("rev_yoy", "op_margin", "ni_yoy", "eps", "inv_turnover", "fcf"):
             sc = s.get("items", {}).get(sort, {}).get("score")
-            return (sc is not None, sc if sc is not None else -1, s.get("avg_score") or -1)
-        return (s.get("avg_score") is not None, s.get("avg_score") or -999)
+            return (present(sc), sc if sc is not None else -1, s.get("avg_score") or -1, s["stock_id"])
+        v = s.get("avg_score")
+        return (present(v), v if v is not None else -999, s["stock_id"])
 
     rows.sort(key=sort_key, reverse=reverse)
     total = len(rows)

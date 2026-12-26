@@ -14,6 +14,8 @@ import json
 import os
 import re
 import sqlite3
+import statistics
+import threading
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -111,6 +113,15 @@ def init_db(conn: sqlite3.Connection) -> None:
             total_equity REAL,            -- 權益總計 (仟元)
             lt_capital_ppe_ratio REAL,    -- 長期資金佔不動產廠房設備比 (%)
             PRIMARY KEY (stock_id, yq)
+        );
+        CREATE TABLE IF NOT EXISTS annual_valuation_history (
+            stock_id TEXT NOT NULL,
+            year INTEGER NOT NULL,
+            eps REAL,
+            high_price REAL,
+            low_price REAL,
+            is_ytd INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (stock_id, year)
         );
         """
     )
@@ -596,6 +607,7 @@ def main():
         "InvestingCashflow",
         "LongTermLiabilitiesRatio",
     ]
+    hist5_start_yq = f"{lat_yr - 5}Q1"
     mf_data: Dict[str, Dict[Tuple[str, str], float]] = {}
     mops_ind_map: Dict[str, str] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
@@ -605,7 +617,7 @@ def main():
                 make_session(),
                 it,
                 all_codes,
-                start_yq,
+                hist5_start_yq if it in ("EPS", "NetProfit") else start_yq,
                 mops_ind_map if it == "Revenue" else None,
             ): it
             for it in mopsfin_items
@@ -738,6 +750,158 @@ def main():
         comp_rows,
     )
 
+    print("6/6 Fetching 5-year annual intraday High/Low & YTD range for PE band valuation...", flush=True)
+    tw_tz = dt.timezone(dt.timedelta(hours=8))
+    curr_cal_yr = dt.datetime.now(tw_tz).year
+    val_start_yr = lat_yr - 5
+    # Annual EPS from single_q_is + mf_data["EPS"] across completed years [val_start_yr .. curr_cal_yr - 1]
+    annual_eps_map: Dict[Tuple[str, int], float] = {}
+    midyear_split_map: Dict[Tuple[str, int], float] = {}
+    for sid in all_codes:
+        for yr_i in range(val_start_yr, curr_cal_yr):
+            q_eps, q_ni = [], []
+            for q_i in (1, 2, 3, 4):
+                yq_k = f"{yr_i}Q{q_i}"
+                sq_k = single_q_is.get((sid, yq_k), {})
+                ev = sq_k.get("eps") if sq_k.get("eps") is not None else mf_data["EPS"].get((sid, yq_k))
+                nv = sq_k.get("pni") if sq_k.get("pni") is not None else mf_data["NetProfit"].get((sid, yq_k))
+                q_eps.append(ev)
+                q_ni.append(nv)
+            if all(x is not None for x in q_eps):
+                annual_eps_map[(sid, yr_i)] = round(sum(q_eps), 2)
+                if q_eps[0] and q_ni[0] and abs(q_eps[0]) >= 0.15 and q_eps[3] and q_ni[3] and abs(q_eps[3]) >= 0.15:
+                    sh1, sh4 = q_ni[0] / q_eps[0], q_ni[3] / q_eps[3]
+                    if sh1 > 0 and (sh4 / sh1) >= 1.75:
+                        for cand in (2.0, 4.0, 5.0, 10.0):
+                            if 0.85 * cand <= (sh4 / sh1) <= 1.25 * cand:
+                                midyear_split_map[(sid, yr_i)] = cand
+                                break
+
+    fmnptk_map: Dict[Tuple[str, int], Tuple[float, float]] = {}
+    try:
+        r_fm = s.get("https://openapi.twse.com.tw/v1/exchangeReport/FMNPTK_ALL", timeout=15)
+        if r_fm.status_code == 200:
+            for frow in r_fm.json():
+                fsid = str(frow.get("Code", "")).strip()
+                fry = parse_num(frow.get("Year"))
+                fhi = parse_num(frow.get("HighestPrice"))
+                flo = parse_num(frow.get("LowestPrice"))
+                if fsid in active_companies and fry and fhi and flo and fhi >= flo > 0:
+                    fyr = int(fry) + 1911
+                    if val_start_yr <= fyr < curr_cal_yr:
+                        fmnptk_map[(fsid, fyr)] = (flo, fhi)
+    except Exception:
+        pass
+
+    tls = threading.local()
+
+    def _get_y_sess() -> requests.Session:
+        if not hasattr(tls, "s"):
+            ys = requests.Session()
+            ys.headers.update({"User-Agent": "Mozilla/5.0"})
+            ad = requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=8)
+            ys.mount("https://", ad)
+            tls.s = ys
+        return tls.s
+
+    def _fetch_y_hl(idx_sid: Tuple[int, str]) -> Tuple[str, Dict[int, Tuple[float, float]]]:
+        idx, sid = idx_sid
+        mkt = active_companies[sid]["market"]
+        exts = (".TW", ".TWO") if mkt == "twse" else (".TWO", ".TW")
+        host = "query1" if idx % 2 == 0 else "query2"
+        ys = _get_y_sess()
+        for ext in exts:
+            yurl = f"https://{host}.finance.yahoo.com/v8/finance/chart/{sid}{ext}?range=7y&interval=1mo&events=splits"
+            for att in range(2):
+                try:
+                    yrsp = ys.get(yurl, timeout=10)
+                    if yrsp.status_code == 429:
+                        time.sleep(0.7 * (att + 1))
+                        continue
+                    if yrsp.status_code != 200:
+                        break
+                    rlist = yrsp.json().get("chart", {}).get("result")
+                    if not rlist:
+                        break
+                    yjs = rlist[0]
+                    ts_l = yjs.get("timestamp") or []
+                    qt = (yjs.get("indicators", {}).get("quote") or [{}])[0]
+                    hi_l, lo_l = qt.get("high") or [], qt.get("low") or []
+                    sps = sorted((yjs.get("events", {}).get("splits") or {}).values(), key=lambda x: x.get("date", 0))
+                    if not ts_l:
+                        break
+                    by_y_m: Dict[int, List[Tuple[int, float, float]]] = {}
+                    has_sp_yr = {dt.datetime.fromtimestamp(sp["date"], tw_tz).year: True for sp in sps if "date" in sp}
+                    for t_v, h_v, l_v in zip(ts_l, hi_l, lo_l):
+                        if h_v is None or l_v is None or h_v <= 0 or l_v <= 0:
+                            continue
+                        yv = dt.datetime.fromtimestamp(t_v, tw_tz).year
+                        if val_start_yr <= yv <= curr_cal_yr:
+                            by_y_m.setdefault(yv, []).append((t_v, float(l_v), float(h_v)))
+                    out_m: Dict[int, Tuple[float, float]] = {}
+                    for yv, ml in by_y_m.items():
+                        y_end = int(dt.datetime(yv, 12, 31, 23, 59, 59, tzinfo=tw_tz).timestamp())
+                        fac = 1.0
+                        for sp in sps:
+                            num, den = sp.get("numerator") or 1.0, sp.get("denominator") or 1.0
+                            if sp.get("date", 0) > y_end and den > 0:
+                                fac *= (num / den)
+                        unrec = midyear_split_map.get((sid, yv))
+                        if unrec and not has_sp_yr.get(yv):
+                            med_h = float(statistics.median([x[2] for x in ml]))
+                            al, ah = [], []
+                            for _, ml_v, mh_v in ml:
+                                if mh_v > med_h * 1.45:
+                                    al.append(ml_v / unrec)
+                                    ah.append(mh_v / unrec)
+                                else:
+                                    al.append(ml_v)
+                                    ah.append(mh_v)
+                            lo_f, hi_f = min(al) * fac, max(ah) * fac
+                        else:
+                            lo_f = min(x[1] for x in ml) * fac
+                            hi_f = max(x[2] for x in ml) * fac
+                        if hi_f >= lo_f > 0:
+                            out_m[yv] = (round(lo_f, 2), round(hi_f, 2))
+                    if out_m:
+                        return sid, out_m
+                except Exception:
+                    time.sleep(0.25)
+        return sid, {}
+
+    y_hl_all: Dict[str, Dict[int, Tuple[float, float]]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+        for sid, ymap in ex.map(_fetch_y_hl, enumerate(all_codes)):
+            y_hl_all[sid] = ymap
+
+    val_rows = []
+    for sid in all_codes:
+        ymap = y_hl_all.get(sid, {})
+        for yr_i in range(val_start_yr, curr_cal_yr):
+            ev = annual_eps_map.get((sid, yr_i))
+            hl = ymap.get(yr_i)
+            if not hl and (sid, yr_i) in fmnptk_map and (sid, yr_i) not in midyear_split_map:
+                hl = fmnptk_map[(sid, yr_i)]
+            lv, hv = hl if hl else (None, None)
+            if ev is not None or lv is not None:
+                val_rows.append((sid, yr_i, ev, hv, lv, 0))
+        hl_curr = ymap.get(curr_cal_yr)
+        cp = prices.get(sid, {}).get("close_price")
+        if hl_curr:
+            lv, hv = hl_curr
+            if cp is not None:
+                lv, hv = min(lv, cp), max(hv, cp)
+            val_rows.append((sid, curr_cal_yr, None, round(hv, 2), round(lv, 2), 1))
+        elif cp is not None:
+            val_rows.append((sid, curr_cal_yr, None, round(cp, 2), round(cp, 2), 1))
+
+    if len(val_rows) >= 2000:
+        conn.execute("DELETE FROM annual_valuation_history")
+        conn.executemany(
+            "INSERT OR REPLACE INTO annual_valuation_history (stock_id, year, eps, high_price, low_price, is_ytd) VALUES (?, ?, ?, ?, ?, ?)",
+            val_rows,
+        )
+
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
     conn.executemany(
         "INSERT OR REPLACE INTO fetch_meta (source_key, fetched_at, record_count, notes) VALUES (?, ?, ?, ?)",
@@ -745,6 +909,7 @@ def main():
             ("companies", now_iso, len(comp_rows), "TWSE + TPEx active 4-digit universe"),
             ("monthly_revenues", now_iso, len(rev_rows), f"MOPS t21sc03 {ym_start}..{ym_end}"),
             ("quarterly_financials", now_iso, len(q_rows), f"MOPS ajax_t163sb04/sb05 + mopsfin {start_yq}..{lat_yr}Q{lat_q}"),
+            ("annual_valuation_history", now_iso, len(val_rows), f"{val_start_yr}..{curr_cal_yr - 1} annual EPS & H/L + {curr_cal_yr} YTD"),
         ],
     )
     conn.commit()

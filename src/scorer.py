@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import os
 import sqlite3
+import statistics
 from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
@@ -819,6 +820,476 @@ def build_checkpoints(latest_ym: str, latest_yq: str, count: int = 12) -> List[T
     return pts
 
 
+def _compute_trimmed_pe_band(valid_rows: List[dict], trim_outliers: bool = True) -> Tuple[Optional[float], Optional[float], set, set]:
+    """
+    Compute trimmed average PE_Low and PE_High from valid positive-EPS annual rows.
+    Reproduces PDF p.13 where single-year extreme P/E spikes (e.g. 26.46x vs ~18.5x) are crossed out.
+    Returns (pe_low_avg, pe_high_avg, trimmed_low_years, trimmed_high_years).
+    """
+    if len(valid_rows) < 2:
+        return None, None, set(), set()
+
+    by_hi = sorted(valid_rows, key=lambda r: r["pe_high"])
+    by_lo = sorted(valid_rows, key=lambda r: r["pe_low"])
+    trim_hi_yrs: set = set()
+    trim_lo_yrs: set = set()
+
+    if trim_outliers:
+        med_hi = float(statistics.median([r["pe_high"] for r in by_hi]))
+        if len(by_hi) >= 4 and by_hi[-1]["pe_high"] > med_hi * 1.28:
+            trim_hi_yrs.add(by_hi[-1]["year"])
+        elif len(by_hi) == 3 and by_hi[-1]["pe_high"] > med_hi * 1.35:
+            trim_hi_yrs.add(by_hi[-1]["year"])
+
+        if len(by_lo) >= 4 and by_lo[0]["pe_low"] < by_lo[1]["pe_low"] * 0.65:
+            trim_lo_yrs.add(by_lo[0]["year"])
+
+    use_hi = [r["pe_high"] for r in by_hi if r["year"] not in trim_hi_yrs]
+    use_lo = [r["pe_low"] for r in by_lo if r["year"] not in trim_lo_yrs]
+    return (
+        round(sum(use_lo) / len(use_lo), 2),
+        round(sum(use_hi) / len(use_hi), 2),
+        trim_lo_yrs,
+        trim_hi_yrs,
+    )
+
+
+def evaluate_valuation(
+    comp: dict,
+    revs: Dict[str, dict],
+    qs: List[dict],
+    annual_rows: List[dict],
+    curr_snap: dict,
+    avg_score: Optional[float],
+    investable: bool,
+    aux_warnings: List[Dict[str, str]],
+) -> Dict[str, Any]:
+    """
+    Programmatic valuation engine combining:
+      1. Jiangxing (4528) step-by-step Conservative Forward EPS Splicing (known Qs + known months + est months)
+      2. 5-Year & 3-Year Trimmed Historical P/E High/Low Band, Reward/Risk, and High(-5%)/Low(+10%) Fulfillment
+      3. Monthly Revenue & Quarterly Margin Beat / In-Line / Miss Expectation Tracking
+      4. 10-Year Backtest Validated Confidence Prerequisites (Margin stability, 8Q FCF>0, Non-Construction, No Dilution)
+    Does NOT alter the base 6-indicator score or its 3 gates.
+    """
+    px = comp.get("close_price")
+    is_const = bool(comp.get("is_construction"))
+    latest_ym = curr_snap.get("ym") or ""
+    latest_yq = curr_snap.get("yq") or ""
+    rev_p6 = curr_snap.get("rev_periods_6") or []
+
+    # 1. Historical 5Y annual table & YTD High/Low
+    hist_years = []
+    ytd_high = None
+    ytd_low = None
+    ytd_year = None
+    for ar in sorted(annual_rows, key=lambda x: x["year"]):
+        yr_v = int(ar["year"])
+        hi_v = ar.get("high_price")
+        lo_v = ar.get("low_price")
+        eps_v = ar.get("eps")
+        if ar.get("is_ytd"):
+            ytd_year = yr_v
+            ytd_high = hi_v
+            ytd_low = lo_v
+            if px is not None:
+                ytd_high = round(max(ytd_high, px), 2) if ytd_high is not None else px
+                ytd_low = round(min(ytd_low, px), 2) if ytd_low is not None else px
+            continue
+        pe_h = round(hi_v / eps_v, 2) if (hi_v and eps_v and eps_v > 0) else None
+        pe_l = round(lo_v / eps_v, 2) if (lo_v and eps_v and eps_v > 0) else None
+        valid_pe = bool(
+            eps_v is not None
+            and eps_v >= 0.20
+            and pe_l is not None
+            and pe_h is not None
+            and 2.0 <= pe_l <= 120.0
+            and 3.0 <= pe_h <= 200.0
+            and pe_h >= pe_l
+        )
+        excl_note = None
+        if not valid_pe:
+            if eps_v is None or hi_v is None or lo_v is None:
+                excl_note = "資料未齊"
+            elif eps_v <= 0:
+                excl_note = "虧損免計"
+            elif eps_v < 0.20 or (pe_h and pe_h > 200.0):
+                excl_note = "微利極端PE"
+            else:
+                excl_note = "極端異常"
+        hist_years.append({
+            "year": yr_v,
+            "eps": round(eps_v, 2) if eps_v is not None else None,
+            "high_price": round(hi_v, 2) if hi_v is not None else None,
+            "low_price": round(lo_v, 2) if lo_v is not None else None,
+            "pe_high": pe_h if valid_pe else None,
+            "pe_low": pe_l if valid_pe else None,
+            "valid": valid_pe,
+            "exclude_note": excl_note,
+            "trimmed_high": False,
+            "trimmed_low": False,
+        })
+
+    # Keep most recent 5 completed years
+    hist_years = hist_years[-5:]
+    valid_5y = [r for r in hist_years if r["valid"]]
+    pe_low_5y, pe_high_5y, trim_lo_5y, trim_hi_5y = _compute_trimmed_pe_band(valid_5y, trim_outliers=True)
+    for r in hist_years:
+        if r["year"] in trim_hi_5y:
+            r["trimmed_high"] = True
+        if r["year"] in trim_lo_5y:
+            r["trimmed_low"] = True
+
+    valid_3y = [r for r in hist_years[-3:] if r["valid"]]
+    pe_low_3y, pe_high_3y, _, _ = _compute_trimmed_pe_band(valid_3y, trim_outliers=True)
+
+    # Fallback if 5Y has <2 valid years
+    if len(qs) < 4 or len(rev_p6) < 6 or not latest_ym or not latest_yq:
+        return {
+            "available": False,
+            "confidence": "NA",
+            "confidence_label": "資料不足",
+            "reason": "財報未滿四季或營收未滿六期",
+            "hist_years": hist_years,
+        }
+
+    # 2. Net Profit Margin (last 4 quarters) & Effective Shares (handles non-NT$10 par value * stocks!)
+    q_sub = [q for q in qs if q["yq"] <= latest_yq]
+    if len(q_sub) < 4:
+        return {
+            "available": False,
+            "confidence": "NA",
+            "confidence_label": "資料不足",
+            "reason": "有效季報未滿四季",
+            "hist_years": hist_years,
+        }
+    q4 = q_sub[-4:]
+    q_margins_pct: List[float] = []
+    q_opms_pct: List[float] = []
+    share_samples: List[Tuple[float, Optional[float]]] = []
+    for q in q4:
+        rq = q.get("revenue")
+        nq = q.get("net_income")
+        eq = q.get("eps")
+        oq = q.get("op_margin")
+        cq = q.get("common_stock")
+        if not rq or rq <= 0 or nq is None:
+            return {
+                "available": False,
+                "confidence": "NA",
+                "confidence_label": "不適用（無營收）",
+                "reason": "近四季單季營收為零或缺值",
+                "hist_years": hist_years,
+            }
+        q_margins_pct.append(nq / rq * 100.0)
+        if oq is not None:
+            q_opms_pct.append(float(oq))
+        if eq is not None and abs(eq) >= 0.05 and (nq / eq) > 0:
+            share_samples.append((nq / eq, cq))
+
+    if not share_samples:
+        # Fallback to latest common_stock / 10 if all 4 quarters had EPS ~ 0
+        cap_latest = q4[-1].get("common_stock")
+        if not cap_latest or cap_latest <= 0:
+            return {
+                "available": False,
+                "confidence": "NA",
+                "confidence_label": "資料不足",
+                "reason": "無法推算有效股數",
+                "hist_years": hist_years,
+            }
+        effective_shares_k = cap_latest / 10.0
+    else:
+        cap_latest = q4[-1].get("common_stock")
+        adj_sh_list = []
+        for sh_k, c_ref in share_samples:
+            if cap_latest and c_ref and c_ref > 0:
+                adj_sh_list.append(sh_k * (cap_latest / c_ref))
+            else:
+                adj_sh_list.append(sh_k)
+        effective_shares_k = float(statistics.median(adj_sh_list))
+
+    cap_latest = q4[-1].get("common_stock")
+    implied_par = round(cap_latest / effective_shares_k, 1) if (cap_latest and effective_shares_k > 0) else 10.0
+    capital_yi = round(cap_latest / 100000.0, 2) if cap_latest else round(effective_shares_k / 10000.0, 2)
+
+    est_net_margin_pct = round(sum(q_margins_pct) / 4.0, 2)
+    nm_std_pct = round(float(statistics.pstdev(q_margins_pct)), 2)
+    margin_rising_streak = bool(
+        q_margins_pct[0] < q_margins_pct[1] < q_margins_pct[2] < q_margins_pct[3]
+    )
+
+    # Quarterly margin expectation tracking (latest Q vs prior 3Q mean)
+    prev3_nm = sum(q_margins_pct[:3]) / 3.0
+    latest_nm = q_margins_pct[-1]
+    if latest_nm >= prev3_nm + 0.8 and latest_nm > 0:
+        margin_tracking = "BEAT"
+        margin_tracking_label = f"超乎預期（{q4[-1]['yq']} 淨利率 {latest_nm:.2f}% 優於前三季均 {prev3_nm:.2f}%）"
+    elif latest_nm <= prev3_nm - 0.8 or latest_nm <= 0:
+        margin_tracking = "MISS"
+        margin_tracking_label = f"不如預期（{q4[-1]['yq']} 淨利率 {latest_nm:.2f}% 低於前三季均 {prev3_nm:.2f}%）"
+    else:
+        margin_tracking = "INLINE"
+        margin_tracking_label = f"符合預期（{q4[-1]['yq']} 淨利率 {latest_nm:.2f}% 近於前三季均 {prev3_nm:.2f}%）"
+
+    # 3. Conservative Revenue YoY (PDF p.4-5: min(avg6, latest)) & Monthly tracking
+    rev_yoy_avg6 = round(sum(p["yoy"] for p in rev_p6) / len(rev_p6), 2)
+    rev_yoy_latest = round(rev_p6[-1]["yoy"], 2)
+    raw_min_yoy = min(rev_yoy_avg6, rev_yoy_latest)
+    est_rev_yoy_pct = round(max(-60.0, min(120.0, raw_min_yoy)), 2)
+
+    if rev_yoy_latest >= rev_yoy_avg6 + 3.0 and rev_yoy_latest > 0:
+        rev_tracking = "BEAT"
+        rev_tracking_label = f"超乎預期（{rev_p6[-1]['label']} 年增 {rev_yoy_latest:+.1f}% 強於近六期均 {rev_yoy_avg6:+.1f}%）"
+    elif rev_yoy_latest <= rev_yoy_avg6 - 5.0 or (rev_yoy_avg6 > 0 and rev_yoy_latest < 0):
+        rev_tracking = "MISS"
+        rev_tracking_label = f"不如預期（{rev_p6[-1]['label']} 年增 {rev_yoy_latest:+.1f}% 弱於近六期均 {rev_yoy_avg6:+.1f}%）"
+    else:
+        rev_tracking = "INLINE"
+        rev_tracking_label = f"符合預期（{rev_p6[-1]['label']} 年增 {rev_yoy_latest:+.1f}% 與近六期均 {rev_yoy_avg6:+.1f}% 相當）"
+
+    # 4. Spliced Full-Year Forward EPS for Current Year (e.g. 2026E) + Next Year Outlook (e.g. 2027E)
+    curr_yr = int(latest_ym[:4])
+    q_by_yq = {q["yq"]: q for q in q_sub}
+    known_q_ni_k = 0.0
+    known_q_rev_k = 0.0
+    known_q_eps = 0.0
+    known_qs_lbl: List[str] = []
+    known_unrep_rev_k = 0.0
+    known_unrep_months: List[str] = []
+    rem_base_rev_k = 0.0
+    rem_months: List[str] = []
+
+    for qn in (1, 2, 3, 4):
+        yq_s = f"{curr_yr}Q{qn}"
+        if yq_s <= latest_yq and yq_s in q_by_yq and q_by_yq[yq_s].get("net_income") is not None:
+            known_q_ni_k += q_by_yq[yq_s]["net_income"]
+            known_q_rev_k += (q_by_yq[yq_s].get("revenue") or 0.0)
+            known_q_eps += (q_by_yq[yq_s].get("eps") or 0.0)
+            known_qs_lbl.append(f"Q{qn}")
+        else:
+            for m_i in (3 * qn - 2, 3 * qn - 1, 3 * qn):
+                ym_s = f"{curr_yr:04d}-{m_i:02d}"
+                if ym_s <= latest_ym and ym_s in revs and revs[ym_s].get("rev_curr") is not None:
+                    known_unrep_rev_k += revs[ym_s]["rev_curr"]
+                    known_unrep_months.append(f"{m_i}月")
+                else:
+                    prev_ym_s = f"{curr_yr - 1:04d}-{m_i:02d}"
+                    base_m_k = (revs.get(prev_ym_s) or {}).get("rev_curr")
+                    if base_m_k is None:
+                        # Fallback to average monthly revenue of q4
+                        base_m_k = sum((q.get("revenue") or 0.0) for q in q4) / 12.0
+                    rem_base_rev_k += base_m_k
+                    rem_months.append(f"{m_i}月")
+
+    est_rem_rev_k = rem_base_rev_k * (1.0 + est_rev_yoy_pct / 100.0)
+    nm_ratio = est_net_margin_pct / 100.0
+    est_total_ni_curr_k = known_q_ni_k + (known_unrep_rev_k + est_rem_rev_k) * nm_ratio
+    est_eps_curr = round(est_total_ni_curr_k / effective_shares_k, 2)
+    est_full_rev_curr_k = known_q_rev_k + known_unrep_rev_k + est_rem_rev_k
+
+    # Run-rate sanity check (PDF p.5: compare estimated remaining monthly avg vs latest month revenue)
+    latest_m_rev_m = round((revs.get(latest_ym, {}).get("rev_curr") or 0.0) / 1000.0, 1)
+    est_rem_monthly_avg_m = round((est_rem_rev_k / max(1, len(rem_months))) / 1000.0, 1) if rem_months else None
+    runrate_conservative = bool(
+        est_rem_monthly_avg_m is None
+        or latest_m_rev_m <= 0
+        or est_rem_monthly_avg_m <= latest_m_rev_m * 1.08
+    )
+
+    # Next-year outlook (e.g. 2027E)
+    next_yr = curr_yr + 1
+    next_yoy_pct = round(max(-35.0, min(50.0, est_rev_yoy_pct)), 2)
+    est_full_rev_next_k = est_full_rev_curr_k * (1.0 + next_yoy_pct / 100.0)
+    est_eps_next = round((est_full_rev_next_k * nm_ratio) / effective_shares_k, 2)
+
+    # 5. Prerequisites & Confidence Level (10-Year Backtest Validated!)
+    warn_codes = {w.get("code") for w in aux_warnings}
+    has_zero = bool(curr_snap.get("has_zero_item"))
+    geju_pass = bool(curr_snap.get("is_complete") and avg_score is not None and avg_score >= 3.0 and not has_zero)
+    opm_gap_avg = (
+        sum(abs(q_margins_pct[i] - q_opms_pct[i]) for i in range(4)) / 4.0
+        if len(q_opms_pct) == 4
+        else 3.0
+    )
+    margin_stable = bool(
+        est_net_margin_pct >= 3.0
+        and min(q_margins_pct) > 0
+        and nm_std_pct <= max(2.5, 0.30 * abs(est_net_margin_pct))
+        and "NON_OP_HEAVY" not in warn_codes
+        and opm_gap_avg <= 7.0
+    )
+    q_fcf_vals = [q.get("fcf") or 0.0 for q in q_sub[-8:]]
+    fcf_clean = bool(
+        sum(q_fcf_vals) > 0
+        and "CAPITAL_DILUTION" not in warn_codes
+        and "INTANGIBLE_SURGE" not in warn_codes
+    )
+    industry_fit = not is_const
+
+    prereqs = {
+        "geju_ok": geju_pass,
+        "margin_stable": margin_stable,
+        "fcf_clean": fcf_clean,
+        "industry_fit": industry_fit,
+    }
+
+    if est_eps_curr <= 0 or pe_low_5y is None or pe_high_5y is None:
+        confidence = "NA" if est_eps_curr <= 0 else "LOW"
+        confidence_label = "不適用本益比（預估虧損）" if est_eps_curr <= 0 else "歷史PE樣本不足"
+    elif not industry_fit:
+        confidence = "LOW"
+        confidence_label = "低把握度（營建入帳波動大）"
+    elif has_zero or (avg_score is not None and avg_score < 2.0) or est_net_margin_pct < 1.5:
+        confidence = "LOW"
+        confidence_label = "低把握度（基本面偏弱或微利）"
+    elif geju_pass and margin_stable and fcf_clean:
+        confidence = "HIGH"
+        confidence_label = "高把握度（淨利率與現金流穩健）"
+    else:
+        confidence = "MEDIUM"
+        confidence_label = "中把握度（留意淨利率或業外波動）"
+
+    # 6. Compute primary valuation metrics (Current Year + 5Y Trimmed Band)
+    forward_pe = round(px / est_eps_curr, 1) if (px and est_eps_curr > 0) else None
+    forward_pe_next = round(px / est_eps_next, 1) if (px and est_eps_next > 0) else None
+
+    target_high = None
+    target_low = None
+    high_fulfill_px = None
+    low_fulfill_px = None
+    high_fulfilled = None
+    low_fulfilled = None
+    upside_pct = None
+    downside_pct = None
+    band_pos_pct = None
+    reward_risk = None
+    favorable_rr = False
+    zone = "NA"
+    zone_label = "不適用"
+
+    if px and px > 0 and est_eps_curr > 0 and pe_low_5y and pe_high_5y and pe_high_5y > pe_low_5y:
+        target_low = round(pe_low_5y * est_eps_curr, 2)
+        target_high = round(pe_high_5y * est_eps_curr, 2)
+        high_fulfill_px = round(target_high / 1.05, 2)
+        low_fulfill_px = round(target_low * 1.10, 2)
+        if ytd_high is not None and ytd_year == curr_yr:
+            high_fulfilled = bool(ytd_high >= high_fulfill_px)
+        if ytd_low is not None and ytd_year == curr_yr:
+            low_fulfilled = bool(ytd_low <= low_fulfill_px)
+
+        upside_pct = round((target_high / px - 1.0) * 100.0, 1)
+        downside_pct = round((target_low / px - 1.0) * 100.0, 1)
+        if target_high > target_low + 0.01:
+            band_pos_pct = round((px - target_low) / (target_high - target_low) * 100.0, 1)
+        else:
+            band_pos_pct = 50.0
+
+        risk_abs = abs(min(0.0, downside_pct))
+        if upside_pct > 0 and risk_abs >= 1.0:
+            reward_risk = round(upside_pct / risk_abs, 2)
+        elif upside_pct > 0 and risk_abs < 1.0:
+            reward_risk = 9.99
+        else:
+            reward_risk = 0.0
+        favorable_rr = bool(upside_pct > risk_abs)
+
+        if band_pos_pct <= 33.0:
+            zone = "CHEAP"
+            zone_label = "便宜區（報酬>風險2倍）"
+        elif band_pos_pct <= 50.0:
+            zone = "FAIR_LOW"
+            zone_label = "合理偏低（報酬>風險）"
+        elif band_pos_pct <= 67.0:
+            zone = "FAIR_MID"
+            zone_label = "合理中段"
+        elif band_pos_pct <= 100.0:
+            zone = "NEAR_HIGH"
+            zone_label = "歷史偏高區"
+        else:
+            zone = "RERATING_OR_HOT"
+            if investable and (rev_tracking == "BEAT" or margin_tracking == "BEAT"):
+                zone_label = "突破上緣（業績重估期）"
+            else:
+                zone_label = "突破上緣（留意追高）"
+
+    sweet_spot = bool(
+        investable
+        and confidence == "HIGH"
+        and band_pos_pct is not None
+        and band_pos_pct <= 67.0
+    )
+
+    return {
+        "available": True,
+        "confidence": confidence,
+        "confidence_label": confidence_label,
+        "prereqs": prereqs,
+        "sweet_spot": sweet_spot,
+        "implied_par": implied_par,
+        "capital_yi": capital_yi,
+        "effective_shares_k": round(effective_shares_k, 1),
+        "rev_yoy_avg6": rev_yoy_avg6,
+        "rev_yoy_latest": rev_yoy_latest,
+        "est_rev_yoy_pct": est_rev_yoy_pct,
+        "est_net_margin_pct": est_net_margin_pct,
+        "nm_std_pct": nm_std_pct,
+        "q_margins_4": [round(x, 2) for x in q_margins_pct],
+        "margin_rising_streak": margin_rising_streak,
+        "rev_tracking": rev_tracking,
+        "rev_tracking_label": rev_tracking_label,
+        "margin_tracking": margin_tracking,
+        "margin_tracking_label": margin_tracking_label,
+        "latest_m_rev_m": latest_m_rev_m,
+        "est_rem_monthly_avg_m": est_rem_monthly_avg_m,
+        "runrate_conservative": runrate_conservative,
+        "curr_horizon": {
+            "year": curr_yr,
+            "est_eps": est_eps_curr,
+            "forward_pe": forward_pe,
+            "known_qs": known_qs_lbl,
+            "known_q_eps": round(known_q_eps, 2),
+            "known_q_ni_m": round(known_q_ni_k / 1000.0, 2),
+            "known_q_rev_m": round(known_q_rev_k / 1000.0, 1),
+            "known_unrep_months": known_unrep_months,
+            "known_unrep_rev_m": round(known_unrep_rev_k / 1000.0, 1),
+            "rem_months": rem_months,
+            "rem_base_rev_m": round(rem_base_rev_k / 1000.0, 1),
+            "est_rem_rev_m": round(est_rem_rev_k / 1000.0, 1),
+            "est_full_rev_m": round(est_full_rev_curr_k / 1000.0, 1),
+        },
+        "next_horizon": {
+            "year": next_yr,
+            "est_rev_yoy_pct": next_yoy_pct,
+            "est_eps": est_eps_next,
+            "forward_pe": forward_pe_next,
+            "base_full_rev_m": round(est_full_rev_curr_k / 1000.0, 1),
+            "est_full_rev_m": round(est_full_rev_next_k / 1000.0, 1),
+        },
+        "pe_low_5y": pe_low_5y,
+        "pe_high_5y": pe_high_5y,
+        "pe_low_3y": pe_low_3y,
+        "pe_high_3y": pe_high_3y,
+        "ytd_year": ytd_year,
+        "ytd_high": ytd_high,
+        "ytd_low": ytd_low,
+        "target_low": target_low,
+        "target_high": target_high,
+        "low_fulfill_px": low_fulfill_px,
+        "high_fulfill_px": high_fulfill_px,
+        "low_fulfilled": low_fulfilled,
+        "high_fulfilled": high_fulfilled,
+        "upside_pct": upside_pct,
+        "downside_pct": downside_pct,
+        "band_pos_pct": band_pos_pct,
+        "reward_risk": reward_risk,
+        "favorable_rr": favorable_rr,
+        "zone": zone,
+        "zone_label": zone_label,
+        "hist_years": hist_years,
+    }
+
+
 def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -> dict:
     cfg = load_config()
     exempt_codes = set(
@@ -831,8 +1302,21 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
     companies = [dict(r) for r in conn.execute("SELECT * FROM companies ORDER BY stock_id").fetchall()]
     all_revs = conn.execute("SELECT * FROM monthly_revenues ORDER BY stock_id, ym").fetchall()
     all_qs = conn.execute("SELECT * FROM quarterly_financials ORDER BY stock_id, yq").fetchall()
+    has_val_tbl = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='annual_valuation_history'"
+    ).fetchone()
+    all_annual_vals = (
+        conn.execute("SELECT * FROM annual_valuation_history ORDER BY stock_id, year").fetchall()
+        if has_val_tbl
+        else []
+    )
     meta_rows = {r["source_key"]: dict(r) for r in conn.execute("SELECT * FROM fetch_meta").fetchall()}
     conn.close()
+
+    annual_val_map: Dict[str, List[dict]] = {}
+    for ar in all_annual_vals:
+        ad = dict(ar)
+        annual_val_map.setdefault(ad["stock_id"], []).append(ad)
 
     rev_map: Dict[str, Dict[str, dict]] = {}
     latest_ym_global = ""
@@ -933,6 +1417,16 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
             pe_ttm = round(comp["twse_pe"], 1)
 
         aux_warnings = evaluate_ch22_23_warnings(qs, cfg)
+        valuation = evaluate_valuation(
+            comp=comp,
+            revs=revs,
+            qs=qs,
+            annual_rows=annual_val_map.get(sid, []),
+            curr_snap=curr_snap,
+            avg_score=curr_score,
+            investable=investable,
+            aux_warnings=aux_warnings,
+        )
 
         # Clean history (drop _full)
         clean_hist = [
@@ -982,6 +1476,7 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
             "quarters_6": curr_snap["quarters_6"],
             "history": clean_hist,
             "aux_warnings": aux_warnings,
+            "valuation": valuation,
         }
         scored_stocks.append(rec)
         if is_complete and curr_score is not None:
@@ -1012,6 +1507,7 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
     complete_nonfin = [s for s in scored_stocks if s["status"] == "SCORED"]
     investable_all = [s for s in complete_nonfin if s["investable"]]
     strict_all = [s for s in complete_nonfin if s["investable_strict"]]
+    sweet_all = [s for s in complete_nonfin if (s.get("valuation") or {}).get("sweet_spot")]
 
     payload = {
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -1026,6 +1522,7 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
             "partial_data": sum(1 for s in scored_stocks if s["status"] == "PARTIAL"),
             "investable_ge_30": len(investable_all),
             "investable_strict_ge_32": len(strict_all),
+            "sweet_spot_count": len(sweet_all),
             "market_mean_score": round(sum(s["avg_score"] for s in complete_nonfin) / max(1, len(complete_nonfin)), 2),
         },
         "industries": industry_summary,

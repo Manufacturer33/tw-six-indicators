@@ -25,6 +25,9 @@
     activeTab: "health",
     currentStockId: "2330",
     historyMode: "all",
+    valHorizon: "curr",
+    valPeWindow: "5y",
+    valCustomByStock: {},
     pkIds: loadJson(LS_PK_KEY, ["2330", "2383", "3017", "3653", "2404"]),
     savedWatchlists: loadJson(LS_WL_KEY, []),
     ocrDraft: null,
@@ -34,6 +37,7 @@
       industry: "",
       investable_only: false,
       strict_only: false,
+      sweet_spot_only: false,
       exclude_construction: false,
       exclude_ky: false,
       exclude_exempt: false,
@@ -409,6 +413,404 @@
     `;
   }
 
+  // ==================== Valuation Engine & Interactive Card (Jiangxing 4528 Method) ====================
+  function valZoneBadge(zone, label, posPct = null) {
+    const z = zone || "NA";
+    const lbl = label || "不適用";
+    const shortMap = {
+      CHEAP: "便宜區",
+      FAIR_LOW: "合理偏低",
+      FAIR_MID: "合理中段",
+      NEAR_HIGH: "歷史偏高",
+      RERATING_OR_HOT: lbl.includes("重估") ? "業績重估" : "突破上緣",
+      NA: "不適用",
+    };
+    const txt = posPct !== null && posPct !== undefined && z !== "NA"
+      ? `${shortMap[z] || lbl} (${Math.round(posPct)}%)`
+      : (shortMap[z] || lbl);
+    return `<span class="val-zone-pill zone-${esc(z)}" title="${esc(lbl)}">${esc(txt)}</span>`;
+  }
+
+  function computeLiveValuation(s) {
+    const v = s.valuation;
+    if (!v || !v.available) return null;
+    const horizon = state.valHorizon === "next" ? "next" : "curr";
+    const has3y = v.pe_low_3y !== null && v.pe_high_3y !== null && v.pe_high_3y > v.pe_low_3y;
+    const peWin = (state.valPeWindow === "3y" && has3y) ? "3y" : "5y";
+    const ch = v.curr_horizon || {};
+    const nh = v.next_horizon || {};
+    const custom = state.valCustomByStock[s.stock_id] || {};
+    const isCustom = Object.keys(custom).length > 0;
+
+    const defRevYoy = horizon === "next" ? nh.est_rev_yoy_pct : v.est_rev_yoy_pct;
+    const defNm = v.est_net_margin_pct;
+    const defPeLow = peWin === "3y" ? v.pe_low_3y : v.pe_low_5y;
+    const defPeHigh = peWin === "3y" ? v.pe_high_3y : v.pe_high_5y;
+
+    const revYoy = custom.revYoy !== undefined ? custom.revYoy : defRevYoy;
+    const netMargin = custom.netMargin !== undefined ? custom.netMargin : defNm;
+    const dilutionPct = custom.dilutionPct !== undefined ? custom.dilutionPct : 0;
+    const peLow = custom.peLow !== undefined ? custom.peLow : defPeLow;
+    const peHigh = custom.peHigh !== undefined ? custom.peHigh : defPeHigh;
+
+    const dilFac = Math.max(0.2, 1 + (Number(dilutionPct) || 0) / 100);
+    const effSharesK = (v.effective_shares_k || 1) * dilFac;
+
+    let estEps, estRemRevM, estFullRevM, targetYear;
+    if (horizon === "curr") {
+      targetYear = ch.year;
+      estRemRevM = (ch.rem_base_rev_m || 0) * (1 + revYoy / 100);
+      estFullRevM = (ch.known_q_rev_m || 0) + (ch.known_unrep_rev_m || 0) + estRemRevM;
+      const totalNiM = (ch.known_q_ni_m || 0) + ((ch.known_unrep_rev_m || 0) + estRemRevM) * (netMargin / 100);
+      estEps = Number(((totalNiM * 1000) / effSharesK).toFixed(2));
+    } else {
+      targetYear = nh.year;
+      estRemRevM = ch.est_rem_rev_m || 0;
+      const baseRevM = nh.base_full_rev_m || ch.est_full_rev_m || 0;
+      estFullRevM = baseRevM * (1 + revYoy / 100);
+      const totalNiM = estFullRevM * (netMargin / 100);
+      estEps = Number(((totalNiM * 1000) / effSharesK).toFixed(2));
+    }
+
+    const px = s.close_price;
+    const forwardPe = (px && estEps > 0) ? Number((px / estEps).toFixed(1)) : null;
+    let targetLow = null, targetHigh = null, lowFulfillPx = null, highFulfillPx = null;
+    let lowFulfilled = null, highFulfilled = null;
+    let upsidePct = null, downsidePct = null, bandPosPct = null, rewardRisk = null;
+    let zone = "NA", zoneLabel = "不適用";
+
+    if (px && px > 0 && estEps > 0 && peLow && peHigh && peHigh > peLow) {
+      targetLow = Number((peLow * estEps).toFixed(2));
+      targetHigh = Number((peHigh * estEps).toFixed(2));
+      highFulfillPx = Number((targetHigh / 1.05).toFixed(2));
+      lowFulfillPx = Number((targetLow * 1.10).toFixed(2));
+      if (horizon === "curr" && v.ytd_year === targetYear) {
+        if (v.ytd_high !== null && v.ytd_high !== undefined) highFulfilled = v.ytd_high >= highFulfillPx;
+        if (v.ytd_low !== null && v.ytd_low !== undefined) lowFulfilled = v.ytd_low <= lowFulfillPx;
+      }
+      upsidePct = Number(((targetHigh / px - 1) * 100).toFixed(1));
+      downsidePct = Number(((targetLow / px - 1) * 100).toFixed(1));
+      bandPosPct = targetHigh > targetLow + 0.01
+        ? Number(((px - targetLow) / (targetHigh - targetLow) * 100).toFixed(1))
+        : 50.0;
+      const riskAbs = Math.abs(Math.min(0, downsidePct));
+      rewardRisk = upsidePct > 0 ? (riskAbs >= 1.0 ? Number((upsidePct / riskAbs).toFixed(2)) : 9.99) : 0.0;
+
+      if (bandPosPct <= 33) {
+        zone = "CHEAP";
+        zoneLabel = "便宜區（報酬>風險2倍）";
+      } else if (bandPosPct <= 50) {
+        zone = "FAIR_LOW";
+        zoneLabel = "合理偏低（預期報酬>風險）";
+      } else if (bandPosPct <= 67) {
+        zone = "FAIR_MID";
+        zoneLabel = "合理中段";
+      } else if (bandPosPct <= 100) {
+        zone = "NEAR_HIGH";
+        zoneLabel = "歷史偏高區";
+      } else {
+        zone = "RERATING_OR_HOT";
+        zoneLabel = (s.investable && (v.rev_tracking === "BEAT" || v.margin_tracking === "BEAT"))
+          ? "突破上緣（業績重估期）"
+          : "突破上緣（留意追高風險）";
+      }
+    }
+
+    return {
+      v, ch, nh, horizon, peWin, has3y, isCustom,
+      targetYear, revYoy, netMargin, dilutionPct, peLow, peHigh,
+      estEps, estRemRevM, estFullRevM, forwardPe,
+      targetLow, targetHigh, lowFulfillPx, highFulfillPx,
+      lowFulfilled, highFulfilled, upsidePct, downsidePct, bandPosPct, rewardRisk,
+      zone, zoneLabel,
+    };
+  }
+
+  function renderValuationSection(s) {
+    const v = s.valuation;
+    if (!v) return "";
+
+    const histRowsHtml = (v.hist_years || []).map((hy) => {
+      const peLCell = hy.pe_low !== null
+        ? `<span class="${hy.trimmed_low ? "val-trimmed" : ""}">${hy.pe_low.toFixed(2)}x</span>${hy.trimmed_low ? ` <span class="tag" style="font-size:9.5px;padding:0 4px;">剔除</span>` : ""}`
+        : `<span style="color:var(--text-light);font-size:11px;">${esc(hy.exclude_note || "—")}</span>`;
+      const peHCell = hy.pe_high !== null
+        ? `<span class="${hy.trimmed_high ? "val-trimmed" : ""}">${hy.pe_high.toFixed(2)}x</span>${hy.trimmed_high ? ` <span class="tag" style="font-size:9.5px;padding:0 4px;">剔除</span>` : ""}`
+        : `<span style="color:var(--text-light);font-size:11px;">${esc(hy.exclude_note || "—")}</span>`;
+      return `<tr>
+        <td class="tabular" style="font-weight:600;">${hy.year}</td>
+        <td class="num tabular">${hy.eps !== null ? hy.eps.toFixed(2) : "—"}</td>
+        <td class="num tabular">${hy.low_price !== null ? fmtPrice(hy.low_price) : "—"}</td>
+        <td class="num tabular">${hy.high_price !== null ? fmtPrice(hy.high_price) : "—"}</td>
+        <td class="num tabular">${peLCell}</td>
+        <td class="num tabular">${peHCell}</td>
+      </tr>`;
+    }).join("");
+
+    if (!v.available) {
+      return `
+        <div class="val-header-row">
+          <div class="val-title-group">
+            <span class="val-title">預估 EPS 與歷史本益比區間評價（江興鍛法）</span>
+            <span class="val-conf-badge val-conf-NA">${esc(v.confidence_label || "資料不足")}</span>
+          </div>
+        </div>
+        <div class="section-note">${esc(v.reason || "歷史資料未齊，暫無法建立本益比評價區間。")}</div>
+      `;
+    }
+
+    const lv = computeLiveValuation(s);
+    const pr = v.prereqs || {};
+    const epsDiff = (s.eps_ttm !== null && s.eps_ttm !== undefined && Math.abs(s.eps_ttm) >= 0.05)
+      ? ((lv.estEps - s.eps_ttm) / Math.abs(s.eps_ttm) * 100)
+      : null;
+
+    let gaugeHtml = "";
+    if (lv.targetLow !== null && lv.targetHigh !== null && lv.bandPosPct !== null) {
+      const clampedPin = Math.max(0, Math.min(100, lv.bandPosPct));
+      const low10Pos = Math.max(0, Math.min(100, ((lv.lowFulfillPx - lv.targetLow) / (lv.targetHigh - lv.targetLow)) * 100));
+      const high5Pos = Math.max(0, Math.min(100, ((lv.highFulfillPx - lv.targetLow) / (lv.targetHigh - lv.targetLow)) * 100));
+      const posNote = lv.bandPosPct < 0
+        ? `低於歷史低點目標價（位階 ${lv.bandPosPct.toFixed(1)}%）`
+        : (lv.bandPosPct > 100
+          ? `高於歷史高點目標價（位階 ${lv.bandPosPct.toFixed(1)}%）`
+          : `區間位階 ${lv.bandPosPct.toFixed(1)}%（50% 以下為報酬 > 風險）`);
+      gaugeHtml = `
+        <div class="val-gauge-box">
+          <div class="val-gauge-top">
+            <div>
+              <strong style="color:var(--navy);">現價 ${fmtPrice(s.close_price)} 元</strong>
+              <span class="section-note" style="margin-left:6px;">${esc(posNote)}</span>
+            </div>
+            <div>${valZoneBadge(lv.zone, lv.zoneLabel, lv.bandPosPct)}</div>
+          </div>
+          <div class="val-gauge-bar">
+            <div class="val-gauge-tick" style="left:${low10Pos.toFixed(1)}%;" title="低檔+10%交待價 ${fmtPrice(lv.lowFulfillPx)}"></div>
+            <div class="val-gauge-midline" title="50% 預期報酬 = 預期風險中線"></div>
+            <div class="val-gauge-tick" style="left:${high5Pos.toFixed(1)}%;" title="高檔扣5%交待價 ${fmtPrice(lv.highFulfillPx)}"></div>
+            <div class="val-gauge-pin" style="left:${clampedPin.toFixed(1)}%;" title="現價 ${fmtPrice(s.close_price)}"></div>
+          </div>
+          <div class="val-gauge-labels">
+            <span>低點價 L：<strong>${fmtPrice(lv.targetLow)}</strong>（${lv.peLow.toFixed(1)}x）</span>
+            <span>50% 中線：<strong>${fmtPrice((lv.targetLow + lv.targetHigh) / 2)}</strong></span>
+            <span>高點價 H：<strong>${fmtPrice(lv.targetHigh)}</strong>（${lv.peHigh.toFixed(1)}x）</span>
+          </div>
+        </div>`;
+    } else {
+      gaugeHtml = `
+        <div class="val-gauge-box" style="color:var(--g-c-fg);font-size:12.5px;font-weight:600;">
+          此標的目前預估 EPS 為 ${lv.estEps.toFixed(2)} 元（虧損或缺乏足夠正獲利歷史本益比區間），依江興鍛評價規範不適用本益比目標價法，避免落入價值陷阱。
+        </div>`;
+    }
+
+    const splicingRowsHtml = lv.horizon === "curr"
+      ? `
+        <div class="val-formula-row">
+          <span>① 已公布季報淨利（${lv.ch.known_qs.length ? lv.ch.known_qs.join("+") : "無"}）</span>
+          <strong class="tabular">${fmtNum(lv.ch.known_q_ni_m, 1)} 百萬（EPS ${fmtNum(lv.ch.known_q_eps, 2)} 元）</strong>
+        </div>
+        <div class="val-formula-row">
+          <span>② 營收已知未出季報（${lv.ch.known_unrep_months.length ? lv.ch.known_unrep_months.join("、") : "無"}）</span>
+          <strong class="tabular">${fmtNum(lv.ch.known_unrep_rev_m, 1)} 百萬 × 淨利率 ${lv.netMargin.toFixed(2)}%</strong>
+        </div>
+        <div class="val-formula-row">
+          <span>③ 剩餘未知月份推估（${lv.ch.rem_months.length ? lv.ch.rem_months.join("、") : "無"}）</span>
+          <strong class="tabular">去年同期 ${fmtNum(lv.ch.rem_base_rev_m, 1)} × (1 ${lv.revYoy >= 0 ? "+" : ""}${lv.revYoy.toFixed(1)}%) = ${fmtNum(lv.estRemRevM, 1)} 百萬</strong>
+        </div>
+        <div class="val-formula-row">
+          <span>④ 月均營收合理性驗算（簡報 p.5）</span>
+          <strong class="tabular" style="color:${v.runrate_conservative ? "var(--g-aa-fg)" : "#92400e"};">
+            ${v.est_rem_monthly_avg_m !== null ? `推估月均 ${fmtNum(v.est_rem_monthly_avg_m, 1)} vs 最新月 ${fmtNum(v.latest_m_rev_m, 1)} 百萬（${v.runrate_conservative ? "穩健" : "偏積極"}）` : "全年月營收均已公布"}
+          </strong>
+        </div>`
+      : `
+        <div class="val-formula-row">
+          <span>① ${lv.ch.year}E 全年推估營收基準</span>
+          <strong class="tabular">${fmtNum(lv.nh.base_full_rev_m, 1)} 百萬元</strong>
+        </div>
+        <div class="val-formula-row">
+          <span>② ${lv.targetYear}E 預估全年營收（年增 ${lv.revYoy >= 0 ? "+" : ""}${lv.revYoy.toFixed(1)}%）</span>
+          <strong class="tabular">${fmtNum(lv.estFullRevM, 1)} 百萬元</strong>
+        </div>
+        <div class="val-formula-row">
+          <span>③ ${lv.targetYear}E 預估稅後淨利（淨利率 ${lv.netMargin.toFixed(2)}%）</span>
+          <strong class="tabular">${fmtNum(lv.estFullRevM * lv.netMargin / 100, 1)} 百萬元</strong>
+        </div>`;
+
+    const fulfillHtml = (lv.horizon === "curr" && lv.highFulfilled !== null && lv.lowFulfilled !== null)
+      ? `今年高檔交待（≧${fmtPrice(lv.highFulfillPx)}）：<strong style="color:${lv.highFulfilled ? "var(--g-c-fg)" : "var(--g-aa-fg)"};">${lv.highFulfilled ? "Y 已交待" : "N 未交待"}</strong> · 低檔交待（≦${fmtPrice(lv.lowFulfillPx)}）：<strong>${lv.lowFulfilled ? "Y 已測過" : "N 未觸及"}</strong>`
+      : `扣5%高檔價 ${lv.highFulfillPx ? fmtPrice(lv.highFulfillPx) : "—"} · 加10%低檔價 ${lv.lowFulfillPx ? fmtPrice(lv.lowFulfillPx) : "—"}`;
+
+    return `
+      <div class="val-header-row">
+        <div class="val-title-group">
+          <span class="val-title">預估 EPS 與歷史本益比區間評價（江興鍛法）</span>
+          <span class="val-conf-badge val-conf-${esc(v.confidence)}">${esc(v.confidence_label)}</span>
+          ${v.sweet_spot && !lv.isCustom ? `<span class="tag tag-pass">★ 雙軸甜蜜點</span>` : ""}
+          ${lv.isCustom ? `<span class="tag tag-warn">✎ 已套用主觀微調</span><button type="button" class="btn btn-sm" id="val-reset-custom-btn" style="padding:2px 8px;font-size:11px;">還原預設</button>` : ""}
+        </div>
+        <div class="val-controls">
+          <div class="history-toggle" role="group" aria-label="預估年度切換">
+            <button type="button" class="history-toggle-btn ${lv.horizon === "curr" ? "active" : ""}" data-val-horizon="curr">${lv.ch.year}E 全年預估</button>
+            <button type="button" class="history-toggle-btn ${lv.horizon === "next" ? "active" : ""}" data-val-horizon="next">${lv.nh.year}E 展望推估</button>
+          </div>
+          <div class="history-toggle" role="group" aria-label="歷史本益比年數切換">
+            <button type="button" class="history-toggle-btn ${lv.peWin === "5y" ? "active" : ""}" data-val-pewin="5y">近 5 年 PE</button>
+            <button type="button" class="history-toggle-btn ${lv.peWin === "3y" ? "active" : ""}" data-val-pewin="3y" ${lv.has3y ? "" : "disabled title='近3年有效正獲利不足2年'"}>近 3 年 PE</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="val-kpi-grid">
+        <div class="val-kpi-box">
+          <div class="val-kpi-label">${lv.targetYear}E 預估全年 EPS</div>
+          <div class="val-kpi-main" style="color:${lv.estEps > 0 ? "var(--navy)" : "var(--g-c-fg)"};">${lv.estEps.toFixed(2)} 元</div>
+          <div class="val-kpi-sub">
+            近四季實際 ${fmtNum(s.eps_ttm, 2)} 元${epsDiff !== null ? `（${epsDiff >= 0 ? "+" : ""}${epsDiff.toFixed(1)}%）` : ""}
+          </div>
+        </div>
+        <div class="val-kpi-box">
+          <div class="val-kpi-label">${lv.targetYear}E 預估本益比</div>
+          <div class="val-kpi-main">${lv.forwardPe !== null ? `${lv.forwardPe.toFixed(1)}x` : "—"}</div>
+          <div class="val-kpi-sub">
+            近四季 PE ${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"} · 歷史區間 ${lv.peLow && lv.peHigh ? `${lv.peLow.toFixed(1)}~${lv.peHigh.toFixed(1)}x` : "—"}
+          </div>
+        </div>
+        <div class="val-kpi-box ${lv.bandPosPct !== null && lv.bandPosPct <= 50 ? "highlight-good" : ""}">
+          <div class="val-kpi-label">推估合理高低價區間</div>
+          <div class="val-kpi-main" style="font-size:18.5px;">${lv.targetLow !== null ? `${fmtPrice(lv.targetLow)} ～ ${fmtPrice(lv.targetHigh)}` : "—"}</div>
+          <div class="val-kpi-sub">${esc(lv.zoneLabel)}</div>
+        </div>
+        <div class="val-kpi-box ${lv.upsidePct !== null && lv.downsidePct !== null && lv.upsidePct > Math.abs(Math.min(0, lv.downsidePct)) ? "highlight-good" : ""}">
+          <div class="val-kpi-label">潛在報酬 vs 下檔風險</div>
+          <div class="val-kpi-main" style="font-size:18px;">
+            ${lv.upsidePct !== null ? `<span style="color:${lv.upsidePct >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${lv.upsidePct >= 0 ? "+" : ""}${lv.upsidePct.toFixed(1)}%</span> <span style="color:var(--text-light);font-weight:400;">/</span> <span style="color:${lv.downsidePct < 0 ? "var(--g-c-fg)" : "var(--g-aa-fg)"};">${lv.downsidePct >= 0 ? "+" : ""}${lv.downsidePct.toFixed(1)}%</span>` : "—"}
+          </div>
+          <div class="val-kpi-sub">報酬風險比 ${lv.rewardRisk !== null ? `${lv.rewardRisk.toFixed(2)}x` : "—"}</div>
+        </div>
+      </div>
+
+      ${gaugeHtml}
+
+      <div class="val-split-grid">
+        <div class="val-subcard">
+          <div class="val-subtitle">
+            <span>一、預估 EPS 三段拼圖與業績預期差追蹤</span>
+            <span class="section-note">股本 ${v.capital_yi} 億${v.implied_par !== 10 ? `（面額 ${v.implied_par} 元已校正）` : ""}</span>
+          </div>
+          <div class="val-formula-list">
+            <div class="val-formula-row">
+              <span>保守營收年增率（六期均 ${v.rev_yoy_avg6 >= 0 ? "+" : ""}${v.rev_yoy_avg6.toFixed(1)}% vs 最新 ${v.rev_yoy_latest >= 0 ? "+" : ""}${v.rev_yoy_latest.toFixed(1)}% 取低）</span>
+              <strong class="tabular">${lv.revYoy >= 0 ? "+" : ""}${lv.revYoy.toFixed(2)}%</strong>
+            </div>
+            <div class="val-formula-row">
+              <span>預估稅後淨利率（近四季均 ${v.est_net_margin_pct.toFixed(2)}% · 波動 ±${v.nm_std_pct.toFixed(2)}%${v.margin_rising_streak ? " · 步步高連升" : ""}）</span>
+              <strong class="tabular">${lv.netMargin.toFixed(2)}%</strong>
+            </div>
+            ${splicingRowsHtml}
+          </div>
+
+          <div class="val-track-list">
+            <div class="val-track-item val-track-${esc(v.rev_tracking)}">
+              <strong>月營收追蹤：</strong><span>${esc(v.rev_tracking_label)}</span>
+            </div>
+            <div class="val-track-item val-track-${esc(v.margin_tracking)}">
+              <strong>季淨利率追蹤：</strong><span>${esc(v.margin_tracking_label)}</span>
+            </div>
+          </div>
+
+          <div class="val-prereq-chips">
+            <span class="tag ${pr.geju_ok ? "tag-pass" : "tag-fail"}">${pr.geju_ok ? "✓" : "✕"} 格局≧3.0無C</span>
+            <span class="tag ${pr.margin_stable ? "tag-pass" : ""}">${pr.margin_stable ? "✓ 淨利率穩定低業外" : "△ 淨利率或業外波動"}</span>
+            <span class="tag ${pr.fcf_clean ? "tag-pass" : ""}">${pr.fcf_clean ? "✓ 自由現金流>0無稀釋" : "△ 現金流負或股本膨脹"}</span>
+            <span class="tag ${pr.industry_fit ? "tag-pass" : "tag-fail"}">${pr.industry_fit ? "✓ 非營建入帳制" : "✕ 營建完工入帳不適用"}</span>
+          </div>
+
+          <div class="val-tuner-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <strong style="font-size:12px;color:var(--navy);">主觀微調試算（簡報 p.4 / p.6 / p.8 / p.13）</strong>
+              <span class="section-note">修改數值即時重算目標價</span>
+            </div>
+            <div class="val-tuner-grid">
+              <div class="val-tuner-field">
+                <label for="vt-revyoy">預估營收YoY(%)</label>
+                <input id="vt-revyoy" type="number" step="0.5" value="${lv.revYoy}" />
+              </div>
+              <div class="val-tuner-field">
+                <label for="vt-nm">稅後淨利率(%)</label>
+                <input id="vt-nm" type="number" step="0.2" value="${lv.netMargin}" />
+              </div>
+              <div class="val-tuner-field">
+                <label for="vt-dil">配股/稀釋(%)</label>
+                <input id="vt-dil" type="number" step="1" value="${lv.dilutionPct}" />
+              </div>
+              <div class="val-tuner-field">
+                <label for="vt-pel">低點本益比 L</label>
+                <input id="vt-pel" type="number" step="0.5" min="1" value="${lv.peLow ?? ""}" />
+              </div>
+              <div class="val-tuner-field">
+                <label for="vt-peh">高點本益比 H</label>
+                <input id="vt-peh" type="number" step="0.5" min="2" value="${lv.peHigh ?? ""}" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="val-subcard">
+          <div class="val-subtitle">
+            <span>二、近 5 年歷史本益比區間與高低檔交待</span>
+            <span class="section-note">自動剔除極端異常年度</span>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table" style="font-size:12px;">
+              <thead>
+                <tr>
+                  <th>年度</th>
+                  <th class="num">EPS(元)</th>
+                  <th class="num">最低價L</th>
+                  <th class="num">最高價H</th>
+                  <th class="num">本益比L</th>
+                  <th class="num">本益比H</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${histRowsHtml}
+              </tbody>
+              <tfoot>
+                <tr style="background:#f8fafc;font-weight:700;">
+                  <td colspan="4">近 5 年去極端平均本益比</td>
+                  <td class="num tabular">${v.pe_low_5y !== null ? `${v.pe_low_5y.toFixed(2)}x` : "—"}</td>
+                  <td class="num tabular">${v.pe_high_5y !== null ? `${v.pe_high_5y.toFixed(2)}x` : "—"}</td>
+                </tr>
+                <tr style="background:#f8fafc;font-weight:600;color:var(--text-muted);">
+                  <td colspan="4">近 3 年去極端平均本益比</td>
+                  <td class="num tabular">${v.pe_low_3y !== null ? `${v.pe_low_3y.toFixed(2)}x` : "—"}</td>
+                  <td class="num tabular">${v.pe_high_3y !== null ? `${v.pe_high_3y.toFixed(2)}x` : "—"}</td>
+                </tr>
+                ${v.ytd_year ? `<tr style="background:#fffbeb;">
+                  <td class="tabular" style="font-weight:700;">${v.ytd_year} YTD</td>
+                  <td class="num tabular" style="color:var(--navy);font-weight:700;">${lv.ch.est_eps.toFixed(2)}E</td>
+                  <td class="num tabular">${v.ytd_low !== null ? fmtPrice(v.ytd_low) : "—"}</td>
+                  <td class="num tabular">${v.ytd_high !== null ? fmtPrice(v.ytd_high) : "—"}</td>
+                  <td colspan="2" class="num" style="font-size:11px;color:var(--text-muted);">今年迄今盤中區間</td>
+                </tr>` : ""}
+              </tfoot>
+            </table>
+          </div>
+          <div class="section-note" style="margin-top:8px;line-height:1.5;">
+            ${fulfillHtml}
+          </div>
+        </div>
+      </div>
+
+      <div class="val-audit-note">
+        <strong>十年歷史回測實證須知（2018–2026）：</strong>
+        ① <strong>六大指標提供可預測性前提</strong>：全市場直接套用公式之年中 EPS 預估誤差中位數為 <code>25.1%</code>（營建業達 <code>43.0%</code>）；先通過<strong>《格局 ≧ 3.0 無 C》＋高把握度條件</strong>後，誤差中位數驟降至 <strong><code>11.6%</code></strong>。
+        ② <strong>集中選股互補、勿機械錯殺重估股</strong>：散戶集中挑選 Top 25 時，結合「高把握度＋位階 ≦ 67%（★雙軸甜蜜點）」6 年淨報酬由 <code>+91.1%</code> 提升至 <strong><code>+112.6%</code></strong>（夏普值 <code>0.55 → 0.72</code>）；但若個股《格局》高分且營收／淨利率顯示「超乎預期」，突破舊本益比上緣常屬產業升級重估（可切換「近 3 年 PE」或「次年展望」觀察），不宜單憑舊區間機械賣出。
+      </div>
+    `;
+  }
+
   // ==================== TAB 1: Stock Health Check ====================
   async function loadStockHealth(stockId) {
     const sid = String(stockId).trim();
@@ -552,6 +954,9 @@
         <td class="num" style="font-weight:700;color:${(q.fcf_m ?? 0) >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${fmtNum(q.fcf_m, 1)}</td>
       </tr>`).join("");
 
+    const vHero = s.valuation || {};
+    const chHero = vHero.curr_horizon || {};
+
     container.innerHTML = `
       <div class="card">
         <div class="hero-grid">
@@ -565,6 +970,7 @@
               ${s.is_construction ? `<span class="tag tag-const">營建業（完工波動）</span>` : ""}
               ${s.active_indicators === 5 ? `<span class="tag">5 項平均（免評存貨）</span>` : ""}
               ${s.in_review_band ? `<span class="tag tag-warn">2.8–3.2 臨界複核區</span>` : ""}
+              ${vHero.sweet_spot ? `<span class="tag tag-pass" title="格局≧3.0 ＋ 高把握度 ＋ 歷史本益比位階≦67%">★ 雙軸甜蜜點</span>` : ""}
             </div>
 
             <div class="stock-metrics-row">
@@ -580,6 +986,15 @@
                 <div class="mini-stat-label">本益比（輔助）</div>
                 <div class="mini-stat-val">${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}</div>
               </div>
+              ${vHero.available && chHero.est_eps !== undefined && chHero.est_eps !== null ? `
+              <div>
+                <div class="mini-stat-label">預估 ${chHero.year}E EPS / PE</div>
+                <div class="mini-stat-val">${fmtNum(chHero.est_eps, 2)} 元 / ${chHero.forward_pe !== null ? `${fmtNum(chHero.forward_pe, 1)}x` : "—"}</div>
+              </div>
+              <div>
+                <div class="mini-stat-label">江興鍛估值位階</div>
+                <div class="mini-stat-val" style="padding-top:2px;">${valZoneBadge(vHero.zone, vHero.zone_label, vHero.band_pos_pct)}</div>
+              </div>` : ""}
               <div>
                 <div class="mini-stat-label">資料基準</div>
                 <div class="mini-stat-val" style="font-size:13.5px;padding-top:3px;">${esc(s.ym)} 營收 / ${esc(s.yq)} 財報</div>
@@ -629,6 +1044,8 @@
         ${indCardsHtml}
       </div>
 
+      ${s.valuation ? `<div id="health-valuation-card" class="card val-card">${renderValuationSection(s)}</div>` : ""}
+
       <div class="card" style="margin-top:16px;">
         <div class="section-title">
           <span>同業基準對照（Ch.27）</span>
@@ -677,6 +1094,85 @@
       });
     };
     bindHistoryToggle();
+
+    const bindValuationControls = () => {
+      const vCard = document.getElementById("health-valuation-card");
+      if (!vCard) return;
+
+      const cleanEmptyCustom = () => {
+        const obj = state.valCustomByStock[s.stock_id];
+        if (obj && Object.keys(obj).length === 0) {
+          delete state.valCustomByStock[s.stock_id];
+        }
+      };
+
+      const rerenderVal = () => {
+        vCard.innerHTML = renderValuationSection(s);
+        bindValuationControls();
+      };
+
+      vCard.querySelectorAll("[data-val-horizon]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nextH = btn.getAttribute("data-val-horizon");
+          if (nextH === state.valHorizon) return;
+          state.valHorizon = nextH;
+          if (state.valCustomByStock[s.stock_id]) {
+            delete state.valCustomByStock[s.stock_id].revYoy;
+            cleanEmptyCustom();
+          }
+          rerenderVal();
+        });
+      });
+
+      vCard.querySelectorAll("[data-val-pewin]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.disabled) return;
+          const nextW = btn.getAttribute("data-val-pewin");
+          if (nextW === state.valPeWindow) return;
+          state.valPeWindow = nextW;
+          if (state.valCustomByStock[s.stock_id]) {
+            delete state.valCustomByStock[s.stock_id].peLow;
+            delete state.valCustomByStock[s.stock_id].peHigh;
+            cleanEmptyCustom();
+          }
+          rerenderVal();
+        });
+      });
+
+      const resetBtn = vCard.querySelector("#val-reset-custom-btn");
+      if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+          delete state.valCustomByStock[s.stock_id];
+          rerenderVal();
+        });
+      }
+
+      const tunerMap = [
+        ["#vt-revyoy", "revYoy", -95, 500],
+        ["#vt-nm", "netMargin", -200, 100],
+        ["#vt-dil", "dilutionPct", -50, 200],
+        ["#vt-pel", "peLow", 0.5, 200],
+        ["#vt-peh", "peHigh", 1.0, 300],
+      ];
+      tunerMap.forEach(([sel, prop, minV, maxV]) => {
+        const inp = vCard.querySelector(sel);
+        if (!inp) return;
+        inp.addEventListener("change", () => {
+          const num = parseFloat(inp.value);
+          if (!Number.isFinite(num)) {
+            rerenderVal();
+            return;
+          }
+          const clamped = Math.max(minV, Math.min(maxV, num));
+          state.valCustomByStock[s.stock_id] = {
+            ...(state.valCustomByStock[s.stock_id] || {}),
+            [prop]: Number(clamped.toFixed(2)),
+          };
+          rerenderVal();
+        });
+      });
+    };
+    bindValuationControls();
 
     document.getElementById("health-add-pk-btn").addEventListener("click", () => {
       if (state.pkIds.includes(s.stock_id)) {
@@ -1036,6 +1532,8 @@
     const rowsHtml = recs.map((r, idx) => {
       const isFin = r.is_financial;
       const rank = idx + 1;
+      const v = r.valuation || {};
+      const ch = v.curr_horizon || {};
       const gateTag = isFin
         ? `<span class="tag">金融免評</span>`
         : (r.investable
@@ -1057,16 +1555,19 @@
       return `
         <tr>
           <td class="sticky-col">
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div style="display:flex;align-items:center;gap:6px;">
               <span class="tabular" style="font-size:12px;color:var(--text-light);min-width:18px;">#${rank}</span>
               <button class="stock-link-btn" data-open-health="${esc(r.stock_id)}" type="button">
                 <strong>${esc(r.stock_id)} ${esc(r.name)}</strong>
               </button>
+              ${v.sweet_spot ? `<span class="tag tag-pass" style="font-size:10px;padding:0 4px;" title="雙軸甜蜜點：格局≧3.0＋高把握度＋位階≦67%">★</span>` : ""}
             </div>
-            <div style="font-size:11px;color:var(--text-muted);padding-left:26px;">${esc(r.industry)}${r.active_indicators === 5 ? " · 5項" : ""}</div>
+            <div style="font-size:11px;color:var(--text-muted);padding-left:24px;">${esc(r.industry)}${r.active_indicators === 5 ? " · 5項" : ""}</div>
           </td>
           <td class="num">${fmtPrice(r.close_price)}</td>
           <td class="num">${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"}</td>
+          <td class="num" title="${ch.est_eps !== null && ch.est_eps !== undefined ? `${ch.year}E EPS ${fmtNum(ch.est_eps, 2)}元` : ""}">${ch.forward_pe !== null && ch.forward_pe !== undefined ? `${fmtNum(ch.forward_pe, 1)}x` : "—"}</td>
+          <td class="center">${isFin ? "—" : valZoneBadge(v.zone, v.zone_label, v.band_pos_pct)}</td>
           <td class="num" style="font-size:15px;font-weight:800;color:${r.investable ? "var(--g-aa-fg)" : "var(--navy)"};">
             ${r.avg_score !== null ? r.avg_score.toFixed(2) : "—"}
           </td>
@@ -1082,6 +1583,8 @@
 
     // Mobile card view
     const mobileCardsHtml = recs.map((r, idx) => {
+      const v = r.valuation || {};
+      const ch = v.curr_horizon || {};
       const gateTag = r.is_financial
         ? `<span class="tag">金融免評</span>`
         : (r.investable
@@ -1095,7 +1598,7 @@
                 <strong style="font-size:15px;">#${idx + 1} ${esc(r.stock_id)} ${esc(r.name)}</strong>
               </button>
               <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
-                ${esc(r.industry)} · 股價 ${fmtPrice(r.close_price)} · P/E ${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"}
+                ${esc(r.industry)} · 股價 ${fmtPrice(r.close_price)} · P/E ${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"} · 預估PE ${ch.forward_pe !== null && ch.forward_pe !== undefined ? `${fmtNum(ch.forward_pe, 1)}x` : "—"}
               </div>
             </div>
             <div style="text-align:right;">
@@ -1107,6 +1610,8 @@
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
             ${gateTag}
+            ${r.is_financial ? "" : valZoneBadge(v.zone, v.zone_label, v.band_pos_pct)}
+            ${v.sweet_spot ? `<span class="tag tag-pass">★ 雙軸甜蜜點</span>` : ""}
             ${(r.aux_warnings || []).length ? `<span class="tag tag-warn">⚠ ${r.aux_warnings.length} 項輔助警示</span>` : ""}
           </div>
           ${r.is_financial ? "" : `
@@ -1145,7 +1650,7 @@
           <div class="kpi-val" style="font-size:17px;padding-top:4px;">
             ${topPick ? `${esc(topPick.stock_id)} ${esc(topPick.name)}` : "無合格標的"}
           </div>
-          <div class="kpi-sub">${topPick ? `總分 ${topPick.avg_score.toFixed(2)} · P/E ${topPick.pe_ttm !== null ? `${fmtNum(topPick.pe_ttm, 1)}x` : "—"}` : "均未通過三道門檻"}</div>
+          <div class="kpi-sub">${topPick ? `總分 ${topPick.avg_score.toFixed(2)} · 預估PE ${topPick.valuation && topPick.valuation.curr_horizon && topPick.valuation.curr_horizon.forward_pe !== null ? `${fmtNum(topPick.valuation.curr_horizon.forward_pe, 1)}x` : (topPick.pe_ttm !== null ? `${fmtNum(topPick.pe_ttm, 1)}x` : "—")}` : "均未通過三道門檻"}</div>
         </div>
       </div>
 
@@ -1155,7 +1660,7 @@
           <div style="display:flex;gap:5px;flex-wrap:wrap;">${groupBars}</div>
         </div>
         <div class="section-note" style="margin:-6px 0 10px;">
-          金框標記為該項指標群組最高分；點擊股票代號／名稱即可開啟單股深度健診與原始財報表。
+          金框標記為該項指標群組最高分；點擊股票代號／名稱即可開啟單股深度健診、預估 EPS 評價與原始財報表。
         </div>
 
         <div class="pk-table-desktop table-scroll">
@@ -1165,6 +1670,8 @@
                 <th class="sticky-col">排名 / 標的</th>
                 <th class="num">股價</th>
                 <th class="num">本益比</th>
+                <th class="num" title="江興鍛法預估全年 EPS 計算之預估本益比">預估PE</th>
+                <th class="center" title="現價在近5年去極端歷史本益比區間的位階">估值位階</th>
                 <th class="num">平均分</th>
                 <th class="num">較上期</th>
                 <th class="center">營收</th>
@@ -1248,12 +1755,12 @@
       <div class="kpi-tile">
         <div class="kpi-label">值得投資（≧ 3.0 無地雷）</div>
         <div class="kpi-val" style="color:var(--g-aa-fg);">${sm.investable_ge_30}</div>
-        <div class="kpi-sub">占市場 ${(sm.investable_ge_30 / sm.scored_complete * 100).toFixed(1)}%</div>
+        <div class="kpi-sub">占市場 ${(sm.investable_ge_30 / sm.scored_complete * 100).toFixed(1)}% · 嚴格≧3.2 共 ${sm.investable_strict_ge_32} 檔</div>
       </div>
       <div class="kpi-tile">
-        <div class="kpi-label">嚴格精選（≧ 3.2 無地雷）</div>
-        <div class="kpi-val" style="color:var(--g-a-fg);">${sm.investable_strict_ge_32}</div>
-        <div class="kpi-sub">原書建議之保守門檻</div>
+        <div class="kpi-label">★ 雙軸甜蜜點（基本面＋估值）</div>
+        <div class="kpi-val" style="color:var(--g-a-fg);">${sm.sweet_spot_count ?? "—"}</div>
+        <div class="kpi-sub">格局≧3.0 ＋ 高把握度 ＋ 位階≦67%</div>
       </div>
       <div class="kpi-tile">
         <div class="kpi-label">全市場平均總分</div>
@@ -1265,13 +1772,14 @@
   async function loadMarketTable() {
     const m = state.market;
     const tbody = document.getElementById("mk-tbody");
-    tbody.innerHTML = `<tr><td colspan="14" class="center" style="padding:28px;"><span class="spinner"></span> 載入中…</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="16" class="center" style="padding:28px;"><span class="spinner"></span> 載入中…</td></tr>`;
 
     const qs = new URLSearchParams({
       q: m.q,
       industry: m.industry,
       investable_only: String(m.investable_only),
       strict_only: String(m.strict_only),
+      sweet_spot_only: String(m.sweet_spot_only),
       exclude_construction: String(m.exclude_construction),
       exclude_ky: String(m.exclude_ky),
       exclude_exempt: String(m.exclude_exempt),
@@ -1286,7 +1794,7 @@
     const rows = data.results || [];
 
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="14" class="center" style="padding:28px;color:var(--text-muted);">目前篩選條件無符合標的</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="16" class="center" style="padding:28px;color:var(--text-muted);">目前篩選條件無符合標的</td></tr>`;
     } else {
       tbody.innerHTML = rows.map((s) => {
         const g = s.grades || {};
@@ -1300,12 +1808,15 @@
               <button class="stock-link-btn" data-open-health="${esc(s.stock_id)}" type="button">
                 <strong>${esc(s.stock_id)} ${esc(s.name)}</strong>
               </button>
+              ${s.val_sweet_spot ? `<span class="tag tag-pass" style="margin-left:3px;font-size:10px;padding:0 4px;" title="雙軸甜蜜點">★</span>` : ""}
               ${s.is_ky ? `<span class="tag tag-ky" style="margin-left:3px;font-size:10px;padding:0 4px;">KY</span>` : ""}
               ${s.active_indicators === 5 ? `<span class="tag" style="margin-left:3px;font-size:10px;padding:0 4px;">5項</span>` : ""}
             </td>
             <td style="font-size:12px;color:var(--text-muted);">${esc(s.industry)}</td>
             <td class="num">${fmtPrice(s.close_price)}</td>
             <td class="num">${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}</td>
+            <td class="num" title="${s.est_eps !== null && s.est_eps !== undefined ? `${s.est_year}E EPS ${fmtNum(s.est_eps, 2)}元` : ""}">${s.forward_pe !== null && s.forward_pe !== undefined ? `${fmtNum(s.forward_pe, 1)}x` : "—"}</td>
+            <td class="center">${valZoneBadge(s.val_zone, s.val_zone_label, s.val_pos_pct)}</td>
             <td class="num" style="font-weight:700;color:${s.investable ? "var(--g-aa-fg)" : "var(--navy)"};">${s.avg_score !== null ? s.avg_score.toFixed(2) : "—"}</td>
             <td class="num">${fmtDelta(s.score_delta)}</td>
             <td class="center">${gradeBadge(g.rev_yoy)}</td>
@@ -1395,6 +1906,7 @@
       industry: m.industry,
       investable_only: String(m.investable_only),
       strict_only: String(m.strict_only),
+      sweet_spot_only: String(m.sweet_spot_only),
       exclude_construction: String(m.exclude_construction),
       exclude_ky: String(m.exclude_ky),
       exclude_exempt: String(m.exclude_exempt),
@@ -1405,13 +1917,18 @@
     });
     const r = await fetch(`/api/market?${qs.toString()}`);
     const data = await r.json();
-    const header = ["代號", "名稱", "產業", "市場", "收盤價", "本益比", "近四季EPS", "平均總分", "較上期", "營收", "營益率", "稅後淨利YoY", "EPS評等", "存貨周轉", "自由現金流", "通過門檻"];
+    const header = [
+      "代號", "名稱", "產業", "市場", "收盤價", "本益比", "近四季EPS",
+      "預估EPS", "預估本益比", "估值位階%", "估值區間", "雙軸甜蜜點",
+      "平均總分", "較上期", "營收", "營益率", "稅後淨利YoY", "EPS評等", "存貨周轉", "自由現金流", "通過門檻",
+    ];
     const lines = [header.join(",")];
     for (const s of data.results || []) {
       const g = s.grades || {};
       lines.push([
         s.stock_id, s.name, s.industry, s.market,
         s.close_price ?? "", s.pe_ttm ?? "", s.eps_ttm ?? "",
+        s.est_eps ?? "", s.forward_pe ?? "", s.val_pos_pct ?? "", s.val_zone_label ?? "", s.val_sweet_spot ? "Y" : "N",
         s.avg_score ?? "", s.score_delta ?? "",
         g.rev_yoy ?? "", g.op_margin ?? "", g.ni_yoy ?? "", g.eps ?? "", g.inv_turnover ?? "", g.fcf ?? "",
         s.investable ? "Y" : "N",
@@ -1453,19 +1970,22 @@
     const chipAll = document.getElementById("mk-chip-all");
     const chipInv = document.getElementById("mk-chip-inv");
     const chipStrict = document.getElementById("mk-chip-strict");
+    const chipSweet = document.getElementById("mk-chip-sweet");
     const chipNoConst = document.getElementById("mk-chip-noconst");
     const chipNoKy = document.getElementById("mk-chip-noky");
     const chipNoEx = document.getElementById("mk-chip-noexempt");
 
     const syncScoreChips = () => {
-      chipAll.classList.toggle("active", !state.market.investable_only && !state.market.strict_only);
-      chipInv.classList.toggle("active", state.market.investable_only && !state.market.strict_only);
-      chipStrict.classList.toggle("active", state.market.strict_only);
+      chipAll.classList.toggle("active", !state.market.investable_only && !state.market.strict_only && !state.market.sweet_spot_only);
+      chipInv.classList.toggle("active", state.market.investable_only && !state.market.strict_only && !state.market.sweet_spot_only);
+      chipStrict.classList.toggle("active", state.market.strict_only && !state.market.sweet_spot_only);
+      if (chipSweet) chipSweet.classList.toggle("active", !!state.market.sweet_spot_only);
     };
 
     chipAll.addEventListener("click", () => {
       state.market.investable_only = false;
       state.market.strict_only = false;
+      state.market.sweet_spot_only = false;
       state.market.page = 1;
       syncScoreChips();
       loadMarketTable();
@@ -1473,6 +1993,7 @@
     chipInv.addEventListener("click", () => {
       state.market.investable_only = true;
       state.market.strict_only = false;
+      state.market.sweet_spot_only = false;
       state.market.page = 1;
       syncScoreChips();
       loadMarketTable();
@@ -1480,10 +2001,21 @@
     chipStrict.addEventListener("click", () => {
       state.market.investable_only = true;
       state.market.strict_only = true;
+      state.market.sweet_spot_only = false;
       state.market.page = 1;
       syncScoreChips();
       loadMarketTable();
     });
+    if (chipSweet) {
+      chipSweet.addEventListener("click", () => {
+        state.market.investable_only = false;
+        state.market.strict_only = false;
+        state.market.sweet_spot_only = true;
+        state.market.page = 1;
+        syncScoreChips();
+        loadMarketTable();
+      });
+    }
 
     const bindToggle = (el, key) => {
       el.addEventListener("click", () => {
@@ -1504,7 +2036,7 @@
           state.market.order = state.market.order === "desc" ? "asc" : "desc";
         } else {
           state.market.sort = key;
-          state.market.order = key === "stock_id" || key === "pe_ttm" ? "asc" : "desc";
+          state.market.order = ["stock_id", "pe_ttm", "forward_pe", "val_pos_pct"].includes(key) ? "asc" : "desc";
         }
         state.market.page = 1;
         loadMarketTable();

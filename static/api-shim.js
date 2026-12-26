@@ -73,6 +73,8 @@
 
   function compactStock(s) {
     const items = s.items || {};
+    const val = s.valuation || {};
+    const ch = val.curr_horizon || {};
     const grades = {};
     const scores = {};
     for (const k of Object.keys(items)) {
@@ -91,6 +93,15 @@
       close_price: s.close_price ?? null,
       pe_ttm: s.pe_ttm ?? null,
       eps_ttm: s.eps_ttm ?? null,
+      est_eps: ch.est_eps ?? null,
+      est_year: ch.year ?? null,
+      forward_pe: ch.forward_pe ?? null,
+      val_pos_pct: val.band_pos_pct ?? null,
+      val_upside_pct: val.upside_pct ?? null,
+      val_zone: val.zone || "NA",
+      val_zone_label: val.zone_label || "—",
+      val_conf: val.confidence || "NA",
+      val_sweet_spot: !!val.sweet_spot,
       avg_score: s.avg_score ?? null,
       prev_score: s.prev_score ?? null,
       score_delta: s.score_delta ?? null,
@@ -236,6 +247,7 @@
     const f = {
       investable_only: truthy(p.get("investable_only")),
       strict_only: truthy(p.get("strict_only")),
+      sweet_spot_only: truthy(p.get("sweet_spot_only")),
       exclude_construction: truthy(p.get("exclude_construction")),
       exclude_ky: truthy(p.get("exclude_ky")),
       exclude_exempt: truthy(p.get("exclude_exempt")),
@@ -253,6 +265,7 @@
       if (industry && s.industry !== industry) continue;
       if (f.investable_only && !s.investable) continue;
       if (f.strict_only && !s.investable_strict) continue;
+      if (f.sweet_spot_only && !((s.valuation || {}).sweet_spot)) continue;
       if (f.exclude_construction && s.is_construction) continue;
       if (f.exclude_ky && s.is_ky) continue;
       if (f.exclude_exempt && s.active_indicators === 5) continue;
@@ -262,18 +275,27 @@
     }
 
     const has = (v) => v !== null && v !== undefined;
+    const present = (v) => (reverse ? has(v) : !has(v));
     const key = (s) => {
-      if (sort === "avg_score") return [has(s.avg_score), has(s.avg_score) ? s.avg_score : -999, orNum(s.score_delta, -999)];
-      if (sort === "score_delta") return [has(s.score_delta), has(s.score_delta) ? s.score_delta : -999, orNum(s.avg_score, -999)];
-      if (sort === "pe_ttm") return [has(s.pe_ttm), has(s.pe_ttm) ? s.pe_ttm : reverse ? -1 : 999999];
-      if (sort === "close_price") return [has(s.close_price), has(s.close_price) ? s.close_price : -1];
-      if (sort === "eps_ttm") return [has(s.eps_ttm), has(s.eps_ttm) ? s.eps_ttm : -999];
+      if (sort === "avg_score") return [present(s.avg_score), has(s.avg_score) ? s.avg_score : -999, orNum(s.score_delta, -999), s.stock_id];
+      if (sort === "score_delta") return [present(s.score_delta), has(s.score_delta) ? s.score_delta : -999, orNum(s.avg_score, -999), s.stock_id];
+      if (sort === "pe_ttm") return [present(s.pe_ttm), has(s.pe_ttm) ? s.pe_ttm : reverse ? -1 : 999999, s.stock_id];
+      if (sort === "forward_pe") {
+        const fpe = ((s.valuation || {}).curr_horizon || {}).forward_pe;
+        return [present(fpe), has(fpe) ? fpe : reverse ? -1 : 999999, s.stock_id];
+      }
+      if (sort === "val_pos_pct") {
+        const vpos = (s.valuation || {}).band_pos_pct;
+        return [present(vpos), has(vpos) ? vpos : reverse ? -999999 : 999999, s.stock_id];
+      }
+      if (sort === "close_price") return [present(s.close_price), has(s.close_price) ? s.close_price : -1, s.stock_id];
+      if (sort === "eps_ttm") return [present(s.eps_ttm), has(s.eps_ttm) ? s.eps_ttm : -999, s.stock_id];
       if (sort === "stock_id") return [s.stock_id];
       if (ITEM_KEYS.includes(sort)) {
         const sc = ((s.items || {})[sort] || {}).score;
-        return [has(sc), has(sc) ? sc : -1, orNum(s.avg_score, -1)];
+        return [present(sc), has(sc) ? sc : -1, orNum(s.avg_score, -1), s.stock_id];
       }
-      return [has(s.avg_score), orNum(s.avg_score, -999)];
+      return [present(s.avg_score), has(s.avg_score) ? s.avg_score : -999, s.stock_id];
     };
     const keyed = rows.map((s) => [key(s), s]);
     keyed.sort((a, b) => (reverse ? -1 : 1) * cmpTuple(a[0], b[0]));

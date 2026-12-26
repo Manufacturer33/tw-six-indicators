@@ -55,6 +55,7 @@
           <button class="chip-btn" data-quick-stock="3017" type="button">3017 奇鋐</button>
           <button class="chip-btn" data-quick-stock="3653" type="button">3653 健策</button>
           <button class="chip-btn" data-quick-stock="3034" type="button">3034 聯詠</button>
+          <button class="chip-btn" data-quick-stock="4528" type="button">4528 江興鍛（估值原例）</button>
         </div>
       </div>
 
@@ -135,13 +136,14 @@
         <!-- Subview: Stocks -->
         <div id="market-stocks-view">
           <div class="filter-row">
-            <input id="mk-search" class="text-input" type="text" placeholder="搜尋代號／股名…" style="width:180px;flex:0 0 auto;" />
-            <select id="mk-industry" class="select-input" style="width:170px;flex:0 0 auto;">
+            <input id="mk-search" class="text-input" type="text" placeholder="搜尋代號／股名…" style="width:170px;flex:0 0 auto;" />
+            <select id="mk-industry" class="select-input" style="width:165px;flex:0 0 auto;">
               <option value="">全部產業</option>
             </select>
             <button id="mk-chip-all" class="chip-btn active" type="button">全部已計分</button>
             <button id="mk-chip-inv" class="chip-btn" type="button">值得投資 ≧ 3.0</button>
             <button id="mk-chip-strict" class="chip-btn" type="button">嚴格 ≧ 3.2</button>
+            <button id="mk-chip-sweet" class="chip-btn" type="button" title="十年回測驗證：格局≧3.0 ＋ 高把握度（淨利率與現金流穩健）＋ 歷史本益比位階≦67%">★ 雙軸甜蜜點（位階≦67%）</button>
             <button id="mk-chip-noconst" class="chip-btn" type="button">排除營建業</button>
             <button id="mk-chip-noky" class="chip-btn" type="button">排除 KY 股</button>
             <button id="mk-chip-noexempt" class="chip-btn" type="button">排除低存貨免評</button>
@@ -155,7 +157,9 @@
                   <th class="sticky-col sortable" data-sort="stock_id">代號 / 名稱</th>
                   <th>產業</th>
                   <th class="num sortable" data-sort="close_price">收盤價</th>
-                  <th class="num sortable" data-sort="pe_ttm">本益比</th>
+                  <th class="num sortable" data-sort="pe_ttm" title="近四季實際 EPS 計算之本益比">本益比</th>
+                  <th class="num sortable" data-sort="forward_pe" title="江興鍛法預估全年 EPS 計算之預估本益比">預估PE</th>
+                  <th class="center sortable" data-sort="val_pos_pct" title="現價在近5年去極端歷史本益比區間的位階（≦50%代表預期報酬>風險）">估值位階</th>
                   <th class="num sortable" data-sort="avg_score">總分</th>
                   <th class="num sortable" data-sort="score_delta">較上期</th>
                   <th class="center sortable" data-sort="rev_yoy">營收</th>

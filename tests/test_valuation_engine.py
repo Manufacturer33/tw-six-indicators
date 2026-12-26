@@ -1,0 +1,188 @@
+"""
+Unit & Integration Verification for Jiangxing (4528) Forward EPS & Historical P/E Band Valuation Engine.
+
+Verifies:
+1. PDF Page 13 outlier P/E trimming (`_compute_trimmed_pe_band` crossing out 2015 26.46x spike).
+2. PDF Page 4, 11, 13 3-part full-year EPS splicing & High(-5%)/Low(+10%) fulfillment math.
+3. Non-NT$10 par value (`5536` NT$5 par, `6415` NT$2.5 par) implied weighted-average shares accuracy.
+4. Loss-making (`4528` in 2026) and construction (`is_construction`) guardrails & base Six-Indicator purity.
+"""
+
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+from scorer import _compute_trimmed_pe_band, evaluate_valuation  # noqa: E402
+
+
+def test_pdf_p13_pe_outlier_trimming() -> None:
+    # Exact 2012-2016 data from Jiangxing 4528 PDF Page 13:
+    # 2012: EPS 0.88, H 15.02 (17.07x), L 12.11 (13.76x)
+    # 2013: EPS 1.49, H 24.60 (16.51x), L 13.70 (9.19x)
+    # 2014: EPS 2.43, H 47.75 (19.65x), L 21.85 (8.99x)
+    # 2015: EPS 2.46, H 65.10 (26.46x -> crossed out!), L 34.45 (14.00x)
+    # 2016: EPS 3.31, H 61.80 (18.67x), L 37.80 (11.42x)
+    rows = [
+        {"year": 2012, "pe_high": 17.07, "pe_low": 13.76},
+        {"year": 2013, "pe_high": 16.51, "pe_low": 9.19},
+        {"year": 2014, "pe_high": 19.65, "pe_low": 8.99},
+        {"year": 2015, "pe_high": 26.46, "pe_low": 14.00},
+        {"year": 2016, "pe_high": 18.67, "pe_low": 11.42},
+    ]
+    pe_lo, pe_hi, trim_lo, trim_hi = _compute_trimmed_pe_band(rows, trim_outliers=True)
+    assert 2015 in trim_hi, f"Expected 2015 26.46x spike to be trimmed, got {trim_hi}"
+    assert trim_lo == set(), f"Expected no low PE trimmed, got {trim_lo}"
+    assert abs(pe_hi - 17.98) <= 0.02, f"Expected trimmed PE_H ~17.98, got {pe_hi}"
+    assert abs(pe_lo - 11.47) <= 0.02, f"Expected PE_L ~11.47, got {pe_lo}"
+
+
+def test_pdf_p11_three_part_splicing_and_fulfillment() -> None:
+    # Synthetic setup reproducing PDF May-2017 mid-year checkpoint:
+    # Q1 known, Apr-May monthly revenue known, Jun-Dec remaining months projected by conservative YoY
+    comp = {
+        "stock_id": "9999",
+        "name": "測試鍛造",
+        "close_price": 57.10,
+        "is_construction": False,
+    }
+    # 2016 monthly revenues (in NT$ thousand): Jan-Mar=550,000; Apr-May=380,000; Jun-Dec=1,328,000 (13.28 億)
+    revs = {}
+    for m, val in [
+        (1, 180000), (2, 170000), (3, 200000),
+        (4, 190000), (5, 190000),
+        (6, 180000), (7, 185000), (8, 190000), (9, 195000), (10, 190000), (11, 193000), (12, 195000),
+    ]:
+        revs[f"2016-{m:02d}"] = {"rev_curr": val, "yoy_pct": 10.0}
+    # 2017 Jan-May revenues (Apr+May = 655,000 thousand = 6.55 億)
+    for m, val, yoy in [
+        (1, 210000, 16.7), (2, 200000, 17.6), (3, 220000, 10.0),
+        (4, 325000, 15.0), (5, 330000, 2.50),
+    ]:
+        revs[f"2017-{m:02d}"] = {"rev_curr": val, "yoy_pct": yoy}
+
+    # 8 quarters ending 2017Q1 with stable ~12.0% net margin, positive FCF, capital 765,000 thousand (7.65 億, 76,500k shares)
+    qs = []
+    for yq in ["2015Q2", "2015Q3", "2015Q4", "2016Q1", "2016Q2", "2016Q3", "2016Q4"]:
+        qs.append({
+            "yq": yq,
+            "revenue": 600000.0,
+            "op_income": 90000.0,
+            "op_margin": 15.0,
+            "pretax_income": 90000.0,
+            "non_op_income": 0.0,
+            "net_income": 72000.0,  # 12.0% net margin
+            "eps": round(72000.0 / 76500.0, 2),
+            "common_stock": 765000.0,
+            "fcf": 45000.0,
+        })
+    # 2017Q1 actual: NI = 83,000 thousand (0.83 億), revenue = 691,667, EPS = 1.08, NM = 12.0% on avg
+    qs.append({
+        "yq": "2017Q1",
+        "revenue": 691667.0,
+        "op_income": 103000.0,
+        "op_margin": 14.9,
+        "pretax_income": 103000.0,
+        "non_op_income": 0.0,
+        "net_income": 83000.0,  # 12.0%
+        "eps": 1.08,
+        "common_stock": 765000.0,
+        "fcf": 50000.0,
+    })
+
+    curr_snap = {
+        "ym": "2017-05",
+        "yq": "2017Q1",
+        "is_complete": True,
+        "has_zero_item": False,
+        "rev_periods_6": [
+            {"label": "2016/11", "yoy": 20.0, "rev_m": 193.0},
+            {"label": "2016/12", "yoy": 18.0, "rev_m": 195.0},
+            {"label": "2017/01-02", "yoy": 17.1, "rev_m": 410.0},
+            {"label": "2017/03", "yoy": 10.0, "rev_m": 220.0},
+            {"label": "2017/04", "yoy": 15.0, "rev_m": 325.0},
+            {"label": "2017/05", "yoy": 2.50, "rev_m": 330.0},
+        ],
+    }
+    annual_rows = [
+        {"year": 2012, "eps": 0.88, "high_price": 15.02, "low_price": 12.11, "is_ytd": 0},
+        {"year": 2013, "eps": 1.49, "high_price": 24.60, "low_price": 13.70, "is_ytd": 0},
+        {"year": 2014, "eps": 2.43, "high_price": 47.75, "low_price": 21.85, "is_ytd": 0},
+        {"year": 2015, "eps": 2.46, "high_price": 65.10, "low_price": 34.45, "is_ytd": 0},
+        {"year": 2016, "eps": 3.31, "high_price": 61.80, "low_price": 37.80, "is_ytd": 0},
+        {"year": 2017, "eps": None, "high_price": 62.50, "low_price": 51.00, "is_ytd": 1},
+    ]
+
+    val = evaluate_valuation(
+        comp=comp,
+        revs=revs,
+        qs=qs,
+        annual_rows=annual_rows,
+        curr_snap=curr_snap,
+        avg_score=3.33,
+        investable=True,
+        aux_warnings=[],
+    )
+    assert val["available"] is True
+    # Conservative Rev YoY = min(avg6=13.77%, latest=2.50%) = 2.50% (PDF Page 4!)
+    assert abs(val["est_rev_yoy_pct"] - 2.50) < 0.05
+    # Spliced NI = 83.0M + 655.0M*12% + (1328.0M * 1.025)*12% = 83.0 + 78.6 + 163.344 = 324.944M
+    # EPS = 324,944k / 76,500k shares = 4.25 (PDF Page 11 exact 4.25!)
+    ch = val["curr_horizon"]
+    assert abs(ch["est_eps"] - 4.25) <= 0.03, f"Expected PDF p.11 EPS ~4.25, got {ch['est_eps']}"
+    assert val["confidence"] == "HIGH"
+    assert abs(val["high_fulfill_px"] - round(val["target_high"] / 1.05, 2)) <= 0.02
+    assert abs(val["low_fulfill_px"] - round(val["target_low"] * 1.10, 2)) <= 0.02
+    assert val["band_pos_pct"] < 50.0  # 57.10 is below midpoint of ~48.7..76.4 -> reward > risk!
+    assert val["sweet_spot"] is True
+
+
+def test_scored_market_payload_integrity() -> None:
+    path = os.path.join(ROOT, "data", "scored_market.json")
+    with open(path, encoding="utf-8") as f:
+        payload = json.load(f)
+
+    sm = payload["summary"]
+    by_id = {s["stock_id"]: s for s in payload["stocks"]}
+
+    # Base Six-Indicator purity
+    assert sm["scored_complete"] == 1872
+    assert sm["investable_ge_30"] == 206
+    assert sm["investable_strict_ge_32"] == 103
+    actual_sweet = sum(1 for s in payload["stocks"] if (s.get("valuation") or {}).get("sweet_spot"))
+    assert sm["sweet_spot_count"] == actual_sweet and actual_sweet > 0
+
+    # 2330 TSMC
+    tsmc = by_id["2330"]
+    tv = tsmc["valuation"]
+    assert tv["available"] is True and tv["confidence"] == "HIGH"
+    assert tv["curr_horizon"]["est_eps"] > 80 and tv["pe_high_5y"] > tv["pe_low_5y"]
+
+    # Non-NT$10 par stocks (5536 NT$5 par, 6415 NT$2.5 par)
+    for sid, expected_par in [("5536", 5.0), ("6415", 2.5)]:
+        if sid in by_id:
+            sv = by_id[sid]["valuation"]
+            assert abs(sv["implied_par"] - expected_par) <= 0.3, f"{sid} par={sv['implied_par']} != {expected_par}"
+
+    # Loss-making 4528 Jiangxing in 2026: safely marked NA without negative P/E trap
+    jx = by_id["4528"]
+    jv = jx["valuation"]
+    assert jv["confidence"] == "NA" and jv["zone"] == "NA"
+    assert jv["target_low"] is None and jv["target_high"] is None
+
+    # Construction stocks never enter sweet_spot
+    const_sweet = [
+        s["stock_id"]
+        for s in payload["stocks"]
+        if s.get("is_construction") and (s.get("valuation") or {}).get("sweet_spot")
+    ]
+    assert const_sweet == [], f"Construction stocks must not be sweet_spot: {const_sweet}"
+
+
+if __name__ == "__main__":
+    test_pdf_p13_pe_outlier_trimming()
+    test_pdf_p11_three_part_splicing_and_fulfillment()
+    test_scored_market_payload_integrity()
+    print("Valuation Engine Verification: ALL TESTS PASSED (PDF p.11/p.13 math, par-value scaling, guardrails)")
