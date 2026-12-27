@@ -35,4 +35,5 @@ cd src && python3 server.py
 - `static/` — 響應式 HTML / CSS / Vanilla JS 前端
 - `tests/test_book_examples.py` — 原書 55 組範例自動化單元測試
 - `docs/scoring_specification.md` — 正式量化評分規格書
+- `docs/glossary.md` — 網站名詞定義與新手速查手冊（雙軸甜蜜點、五色現價位置、估價與回測名詞）
 - `book/` — 數位化重排版之 EPUB3 / B5 PDF / 完整版 Markdown
