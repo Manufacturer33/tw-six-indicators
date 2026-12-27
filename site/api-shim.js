@@ -71,10 +71,45 @@
     return loadPromise;
   }
 
-  function compactStock(s) {
-    const items = s.items || {};
+  function getValView(s, valHorizon = "curr") {
     const val = s.valuation || {};
-    const ch = val.curr_horizon || {};
+    const hzKey = valHorizon === "next" ? "next_horizon" : "curr_horizon";
+    const hd = val[hzKey] || {};
+    if (valHorizon === "next") {
+      return {
+        est_eps: hd.est_eps ?? null,
+        est_year: hd.year ?? null,
+        forward_pe: hd.forward_pe ?? null,
+        band_pos_pct: hd.band_pos_pct ?? null,
+        dist_l_pct: hd.dist_l_pct ?? null,
+        dist_m_pct: hd.dist_m_pct ?? null,
+        dist_h_pct: hd.dist_h_pct ?? null,
+        upside_pct: hd.upside_pct ?? null,
+        zone: hd.zone || "NA",
+        zone_label: hd.zone_label || "—",
+        confidence: hd.confidence || "NA",
+        sweet_spot: !!hd.sweet_spot,
+      };
+    }
+    return {
+      est_eps: hd.est_eps ?? null,
+      est_year: hd.year ?? null,
+      forward_pe: hd.forward_pe ?? null,
+      band_pos_pct: ("band_pos_pct" in hd ? hd.band_pos_pct : val.band_pos_pct) ?? null,
+      dist_l_pct: ("dist_l_pct" in hd ? hd.dist_l_pct : val.dist_l_pct) ?? null,
+      dist_m_pct: ("dist_m_pct" in hd ? hd.dist_m_pct : val.dist_m_pct) ?? null,
+      dist_h_pct: ("dist_h_pct" in hd ? hd.dist_h_pct : val.dist_h_pct) ?? null,
+      upside_pct: ("upside_pct" in hd ? hd.upside_pct : val.upside_pct) ?? null,
+      zone: hd.zone || val.zone || "NA",
+      zone_label: hd.zone_label || val.zone_label || "—",
+      confidence: hd.confidence || val.confidence || "NA",
+      sweet_spot: !!("sweet_spot" in hd ? hd.sweet_spot : val.sweet_spot),
+    };
+  }
+
+  function compactStock(s, valHorizon = "curr") {
+    const items = s.items || {};
+    const vv = getValView(s, valHorizon);
     const grades = {};
     const scores = {};
     for (const k of Object.keys(items)) {
@@ -93,18 +128,18 @@
       close_price: s.close_price ?? null,
       pe_ttm: s.pe_ttm ?? null,
       eps_ttm: s.eps_ttm ?? null,
-      est_eps: ch.est_eps ?? null,
-      est_year: ch.year ?? null,
-      forward_pe: ch.forward_pe ?? null,
-      val_pos_pct: val.band_pos_pct ?? null,
-      val_dist_l_pct: val.dist_l_pct ?? null,
-      val_dist_m_pct: val.dist_m_pct ?? null,
-      val_dist_h_pct: val.dist_h_pct ?? null,
-      val_upside_pct: val.upside_pct ?? null,
-      val_zone: val.zone || "NA",
-      val_zone_label: val.zone_label || "—",
-      val_conf: val.confidence || "NA",
-      val_sweet_spot: !!val.sweet_spot,
+      est_eps: vv.est_eps,
+      est_year: vv.est_year,
+      forward_pe: vv.forward_pe,
+      val_pos_pct: vv.band_pos_pct,
+      val_dist_l_pct: vv.dist_l_pct,
+      val_dist_m_pct: vv.dist_m_pct,
+      val_dist_h_pct: vv.dist_h_pct,
+      val_upside_pct: vv.upside_pct,
+      val_zone: vv.zone,
+      val_zone_label: vv.zone_label,
+      val_conf: vv.confidence,
+      val_sweet_spot: vv.sweet_spot,
       avg_score: s.avg_score ?? null,
       prev_score: s.prev_score ?? null,
       score_delta: s.score_delta ?? null,
@@ -252,6 +287,7 @@
     const maxUpsideRaw = p.get("max_upside");
     const maxUpside = maxUpsideRaw === null || maxUpsideRaw === "" ? null : parseFloat(maxUpsideRaw);
     const valBand = (p.get("val_band") || "").trim().toLowerCase();
+    const hzMode = (p.get("val_horizon") || "").trim().toLowerCase() === "next" ? "next" : "curr";
     const f = {
       investable_only: truthy(p.get("investable_only")),
       strict_only: truthy(p.get("strict_only")),
@@ -273,9 +309,10 @@
       if (industry && s.industry !== industry) continue;
       if (f.investable_only && !s.investable) continue;
       if (f.strict_only && !s.investable_strict) continue;
-      if (f.sweet_spot_only && !((s.valuation || {}).sweet_spot)) continue;
+      const vv = getValView(s, hzMode);
+      if (f.sweet_spot_only && !vv.sweet_spot) continue;
       if (valBand) {
-        const vz = (s.valuation || {}).zone || "NA";
+        const vz = vv.zone;
         if (valBand === "below_l" && vz !== "BELOW_L") continue;
         else if (valBand === "l_to_mid" && vz !== "L_TO_MID") continue;
         else if (valBand === "below_mid" && vz !== "BELOW_L" && vz !== "L_TO_MID") continue;
@@ -284,11 +321,11 @@
         else if (valBand === "extreme_low" && vz !== "EXTREME_LOW") continue;
       }
       if (minUpside !== null && !Number.isNaN(minUpside)) {
-        const upV = (s.valuation || {}).upside_pct;
+        const upV = vv.upside_pct;
         if (upV === null || upV === undefined || upV < minUpside) continue;
       }
       if (maxUpside !== null && !Number.isNaN(maxUpside)) {
-        const upV = (s.valuation || {}).upside_pct;
+        const upV = vv.upside_pct;
         if (upV === null || upV === undefined || upV > maxUpside) continue;
       }
       if (f.exclude_construction && s.is_construction) continue;
@@ -306,23 +343,23 @@
       if (sort === "score_delta") return [present(s.score_delta), has(s.score_delta) ? s.score_delta : -999, orNum(s.avg_score, -999), s.stock_id];
       if (sort === "pe_ttm") return [present(s.pe_ttm), has(s.pe_ttm) ? s.pe_ttm : reverse ? -1 : 999999, s.stock_id];
       if (sort === "forward_pe") {
-        const fpe = ((s.valuation || {}).curr_horizon || {}).forward_pe;
+        const fpe = getValView(s, hzMode).forward_pe;
         return [present(fpe), has(fpe) ? fpe : reverse ? -1 : 999999, s.stock_id];
       }
       if (sort === "val_dist_l_pct") {
-        const vdl = (s.valuation || {}).dist_l_pct;
+        const vdl = getValView(s, hzMode).dist_l_pct;
         return [present(vdl), has(vdl) ? vdl : reverse ? -999999 : 999999, s.stock_id];
       }
       if (sort === "val_dist_h_pct") {
-        const vdh = (s.valuation || {}).dist_h_pct;
+        const vdh = getValView(s, hzMode).dist_h_pct;
         return [present(vdh), has(vdh) ? vdh : reverse ? -999999 : 999999, s.stock_id];
       }
       if (sort === "val_pos_pct") {
-        const vpos = (s.valuation || {}).band_pos_pct;
+        const vpos = getValView(s, hzMode).band_pos_pct;
         return [present(vpos), has(vpos) ? vpos : reverse ? -999999 : 999999, s.stock_id];
       }
       if (sort === "val_upside_pct") {
-        const vup = (s.valuation || {}).upside_pct;
+        const vup = getValView(s, hzMode).upside_pct;
         return [present(vup), has(vup) ? vup : reverse ? -999999 : 999999, s.stock_id];
       }
       if (sort === "close_price") return [present(s.close_price), has(s.close_price) ? s.close_price : -1, s.stock_id];
@@ -343,7 +380,8 @@
       page,
       page_size: pageSize,
       total_pages: Math.max(1, Math.ceil(total / pageSize)),
-      results: keyed.slice(start, start + pageSize).map((x) => compactStock(x[1])),
+      val_horizon: hzMode,
+      results: keyed.slice(start, start + pageSize).map((x) => compactStock(x[1], hzMode)),
     };
   }
 

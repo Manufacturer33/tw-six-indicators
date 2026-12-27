@@ -24,6 +24,8 @@
     meta: null,
     activeTab: "health",
     currentStockId: "2330",
+    currentStockObj: null,
+    lastPkData: null,
     historyMode: "all",
     valHorizon: "curr",
     valPeWindow: "5y",
@@ -121,6 +123,40 @@
     document.getElementById("nav-pk-count").textContent = String(state.pkIds.length);
   }
 
+  function getHorizonYears() {
+    const sm = state.meta && state.meta.summary;
+    const fallbackCurr = (state.meta && state.meta.latest_ym)
+      ? parseInt(String(state.meta.latest_ym).slice(0, 4), 10)
+      : 2026;
+    const currYr = (sm && sm.curr_est_year) ? sm.curr_est_year : (Number.isFinite(fallbackCurr) ? fallbackCurr : 2026);
+    const nextYr = (sm && sm.next_est_year) ? sm.next_est_year : currYr + 1;
+    return {
+      currYr,
+      nextYr,
+      activeYr: state.valHorizon === "next" ? nextYr : currYr,
+    };
+  }
+
+  function syncGlobalHorizonUi() {
+    const { currYr, nextYr, activeYr } = getHorizonYears();
+    const isNext = state.valHorizon === "next";
+    const mkCurr = document.getElementById("mk-hz-curr");
+    const mkNext = document.getElementById("mk-hz-next");
+    if (mkCurr) {
+      mkCurr.textContent = `${currYr}E 全年預估`;
+      mkCurr.classList.toggle("active", !isNext);
+    }
+    if (mkNext) {
+      mkNext.textContent = `${nextYr}E 明年展望`;
+      mkNext.classList.toggle("active", isNext);
+    }
+    const mkThFpe = document.getElementById("mk-th-fpe");
+    if (mkThFpe) {
+      mkThFpe.textContent = `預估PE (${activeYr}E)`;
+      mkThFpe.title = `現價 ÷ ${activeYr}E 預估全年 EPS 計算之預估本益比`;
+    }
+  }
+
   function switchTab(tabName) {
     state.activeTab = tabName;
     document.querySelectorAll(".nav-tab").forEach((b) => {
@@ -129,10 +165,14 @@
     document.querySelectorAll(".tab-panel").forEach((p) => {
       p.classList.toggle("active", p.id === `panel-${tabName}`);
     });
+    syncGlobalHorizonUi();
     if (tabName === "pk") {
       loadPkComparison();
     } else if (tabName === "market") {
+      renderMarketSummary();
       loadMarketTable();
+    } else if (tabName === "health" && state.currentStockObj) {
+      renderStockHealth(state.currentStockObj);
     }
     window.scrollTo({ top: 0, behavior: "instant" });
   }
@@ -537,6 +577,18 @@
       }
     }
 
+    const baseConf = (horizon === "next" ? nh.confidence : ch.confidence) || v.confidence;
+    const hConf = estEps > 0 ? (baseConf === "NA" ? v.confidence : baseConf) : "NA";
+    const sweetSpot = Boolean(
+      s.investable
+      && hConf === "HIGH"
+      && distLPct !== null
+      && distLPct >= -20
+      && targetMid !== null
+      && px !== null
+      && px <= targetMid
+    );
+
     return {
       v, ch, nh, horizon, peWin, has3y, isCustom,
       targetYear, revYoy, netMargin, dilutionPct, peLow, peHigh,
@@ -544,7 +596,7 @@
       targetLow, targetMid, targetHigh, lowFulfillPx, highFulfillPx,
       lowFulfilled, highFulfilled, distLPct, distMPct, distHPct,
       upsidePct, downsidePct, bandPosPct, rewardRisk,
-      zone, zoneLabel,
+      zone, zoneLabel, hConf, sweetSpot,
     };
   }
 
@@ -901,13 +953,13 @@
         <div class="val-title-group">
           <span class="val-title">預估 EPS 與歷史本益比區間評價</span>
           <span class="val-conf-badge val-conf-${esc(v.confidence)}">${esc(v.confidence_label)}</span>
-          ${v.sweet_spot && !lv.isCustom ? `<span class="tag tag-pass">★ 雙軸甜蜜點</span>` : ""}
+          ${lv.sweetSpot && !lv.isCustom ? `<span class="tag tag-pass" title="格局≧3.0 ＋ 高把握度 ＋ 距低點L≧-20%且低於中線M">★ 雙軸甜蜜點（${lv.targetYear}E）</span>` : ""}
           ${lv.isCustom ? `<span class="tag tag-warn">✎ 已套用主觀微調</span><button type="button" class="btn btn-sm" id="val-reset-custom-btn" style="padding:2px 8px;font-size:11px;">還原預設</button>` : ""}
         </div>
         <div class="val-controls">
           <div class="history-toggle" role="group" aria-label="預估年度切換">
             <button type="button" class="history-toggle-btn ${lv.horizon === "curr" ? "active" : ""}" data-val-horizon="curr">${lv.ch.year}E 全年預估</button>
-            <button type="button" class="history-toggle-btn ${lv.horizon === "next" ? "active" : ""}" data-val-horizon="next">${lv.nh.year}E 展望推估</button>
+            <button type="button" class="history-toggle-btn ${lv.horizon === "next" ? "active" : ""}" data-val-horizon="next">${lv.nh.year}E 明年展望</button>
           </div>
           <div class="history-toggle" role="group" aria-label="歷史本益比年數切換">
             <button type="button" class="history-toggle-btn ${lv.peWin === "5y" ? "active" : ""}" data-val-pewin="5y">近 5 年 PE</button>
@@ -1085,10 +1137,12 @@
     try {
       const r = await fetch(`/api/stock/${encodeURIComponent(sid)}`);
       if (!r.ok) {
+        state.currentStockObj = null;
         container.innerHTML = `<div class="card empty-state">找不到股票代號「${esc(sid)}」，請確認是否為台灣 4 碼上市櫃股票。</div>`;
         return;
       }
       const s = await r.json();
+      state.currentStockObj = s;
       renderStockHealth(s);
     } catch (e) {
       container.innerHTML = `<div class="card empty-state">讀取失敗：${esc(e.message)}</div>`;
@@ -1218,8 +1272,7 @@
         <td class="num" style="font-weight:700;color:${(q.fcf_m ?? 0) >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${fmtNum(q.fcf_m, 1)}</td>
       </tr>`).join("");
 
-    const vHero = s.valuation || {};
-    const chHero = vHero.curr_horizon || {};
+    const lvHero = computeLiveValuation(s);
 
     container.innerHTML = `
       <div class="card">
@@ -1234,7 +1287,7 @@
               ${s.is_construction ? `<span class="tag tag-const">營建業（完工波動）</span>` : ""}
               ${s.active_indicators === 5 ? `<span class="tag">5 項平均（免評存貨）</span>` : ""}
               ${s.in_review_band ? `<span class="tag tag-warn">2.8–3.2 臨界複核區</span>` : ""}
-              ${vHero.sweet_spot ? `<span class="tag tag-pass" title="格局≧3.0 ＋ 高把握度 ＋ 歷史本益比位階≦67%">★ 雙軸甜蜜點</span>` : ""}
+              <span id="hero-sweet-slot">${lvHero && lvHero.sweetSpot && !lvHero.isCustom ? `<span class="tag tag-pass" title="格局≧3.0 ＋ 高把握度 ＋ 距低點L≧-20%且低於中線M">★ 雙軸甜蜜點（${lvHero.targetYear}E）</span>` : ""}</span>
             </div>
 
             <div class="stock-metrics-row">
@@ -1250,14 +1303,14 @@
                 <div class="mini-stat-label">本益比（輔助）</div>
                 <div class="mini-stat-val">${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}</div>
               </div>
-              ${vHero.available && chHero.est_eps !== undefined && chHero.est_eps !== null ? `
+              ${lvHero ? `
               <div>
-                <div class="mini-stat-label">預估 ${chHero.year}E EPS / PE</div>
-                <div class="mini-stat-val">${fmtNum(chHero.est_eps, 2)} 元 / ${chHero.forward_pe !== null ? `${fmtNum(chHero.forward_pe, 1)}x` : "—"}</div>
+                <div id="hero-est-eps-label" class="mini-stat-label">預估 ${lvHero.targetYear}E EPS / PE</div>
+                <div id="hero-est-eps-val" class="mini-stat-val">${fmtNum(lvHero.estEps, 2)} 元 / ${lvHero.forwardPe !== null ? `${fmtNum(lvHero.forwardPe, 1)}x` : "—"}</div>
               </div>
               <div>
                 <div class="mini-stat-label">現價位置（L～H）</div>
-                <div class="mini-stat-val" style="padding-top:2px;">${valZoneBadge(vHero.zone, vHero.zone_label, vHero.dist_l_pct, vHero.dist_h_pct)}</div>
+                <div id="hero-zone-val" class="mini-stat-val" style="padding-top:2px;">${valZoneBadge(lvHero.zone, lvHero.zoneLabel, lvHero.distLPct, lvHero.distHPct)}</div>
               </div>` : ""}
               <div>
                 <div class="mini-stat-label">資料基準</div>
@@ -1372,6 +1425,22 @@
 
       const rerenderVal = () => {
         vCard.innerHTML = renderValuationSection(s);
+        const lvNow = computeLiveValuation(s);
+        const sweetSlot = document.getElementById("hero-sweet-slot");
+        if (sweetSlot) {
+          sweetSlot.innerHTML = lvNow && lvNow.sweetSpot && !lvNow.isCustom
+            ? `<span class="tag tag-pass" title="格局≧3.0 ＋ 高把握度 ＋ 距低點L≧-20%且低於中線M">★ 雙軸甜蜜點（${lvNow.targetYear}E）</span>`
+            : "";
+        }
+        if (lvNow) {
+          const lblEl = document.getElementById("hero-est-eps-label");
+          const valEl = document.getElementById("hero-est-eps-val");
+          const zoneEl = document.getElementById("hero-zone-val");
+          if (lblEl) lblEl.textContent = `預估 ${lvNow.targetYear}E EPS / PE`;
+          if (valEl) valEl.textContent = `${fmtNum(lvNow.estEps, 2)} 元 / ${lvNow.forwardPe !== null ? `${fmtNum(lvNow.forwardPe, 1)}x` : "—"}`;
+          if (zoneEl) zoneEl.innerHTML = valZoneBadge(lvNow.zone, lvNow.zoneLabel, lvNow.distLPct, lvNow.distHPct);
+        }
+        syncGlobalHorizonUi();
         bindValuationControls();
       };
 
@@ -1792,10 +1861,39 @@
   }
 
   function renderPkComparison(data) {
+    state.lastPkData = data;
     const area = document.getElementById("pk-results-area");
     const recs = data.records || [];
     const bestBy = data.best_by_item || {};
     const topPick = recs.find((r) => r.investable);
+    const { currYr, nextYr, activeYr } = getHorizonYears();
+    const isNext = state.valHorizon === "next";
+    const getHz = (r) => {
+      const v = r.valuation || {};
+      const hd = (isNext ? v.next_horizon : v.curr_horizon) || {};
+      if (isNext) {
+        return {
+          year: hd.year ?? nextYr,
+          est_eps: hd.est_eps ?? null,
+          forward_pe: hd.forward_pe ?? null,
+          zone: hd.zone || "NA",
+          zone_label: hd.zone_label || "—",
+          dist_l_pct: hd.dist_l_pct ?? null,
+          dist_h_pct: hd.dist_h_pct ?? null,
+          sweet_spot: !!hd.sweet_spot,
+        };
+      }
+      return {
+        year: hd.year ?? currYr,
+        est_eps: hd.est_eps ?? null,
+        forward_pe: hd.forward_pe ?? null,
+        zone: hd.zone || v.zone || "NA",
+        zone_label: hd.zone_label || v.zone_label || "—",
+        dist_l_pct: ("dist_l_pct" in hd ? hd.dist_l_pct : v.dist_l_pct) ?? null,
+        dist_h_pct: ("dist_h_pct" in hd ? hd.dist_h_pct : v.dist_h_pct) ?? null,
+        sweet_spot: !!("sweet_spot" in hd ? hd.sweet_spot : v.sweet_spot),
+      };
+    };
 
     const groupBars = INDICATOR_META.map((im) => {
       const gv = data.group_item_avgs ? data.group_item_avgs[im.key] : null;
@@ -1805,8 +1903,7 @@
     const rowsHtml = recs.map((r, idx) => {
       const isFin = r.is_financial;
       const rank = idx + 1;
-      const v = r.valuation || {};
-      const ch = v.curr_horizon || {};
+      const hz = getHz(r);
       const gateTag = isFin
         ? `<span class="tag">金融免評</span>`
         : (r.investable
@@ -1833,14 +1930,14 @@
               <button class="stock-link-btn" data-open-health="${esc(r.stock_id)}" type="button">
                 <strong>${esc(r.stock_id)} ${esc(r.name)}</strong>
               </button>
-              ${v.sweet_spot ? `<span class="tag tag-pass" style="font-size:10px;padding:0 4px;" title="雙軸甜蜜點：格局≧3.0＋高把握度＋距低點L≧-20%且低於中線M">★</span>` : ""}
+              ${hz.sweet_spot ? `<span class="tag tag-pass" style="font-size:10px;padding:0 4px;" title="雙軸甜蜜點（${hz.year}E）：格局≧3.0＋高把握度＋距低點L≧-20%且低於中線M">★</span>` : ""}
             </div>
             <div style="font-size:11px;color:var(--text-muted);padding-left:24px;">${esc(r.industry)}${r.active_indicators === 5 ? " · 5項" : ""}</div>
           </td>
           <td class="num">${fmtPrice(r.close_price)}</td>
           <td class="num">${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"}</td>
-          <td class="num" title="${ch.est_eps !== null && ch.est_eps !== undefined ? `${ch.year}E EPS ${fmtNum(ch.est_eps, 2)}元` : ""}">${ch.forward_pe !== null && ch.forward_pe !== undefined ? `${fmtNum(ch.forward_pe, 1)}x` : "—"}</td>
-          <td class="center">${isFin ? "—" : valZoneBadge(v.zone, v.zone_label, v.dist_l_pct, v.dist_h_pct)}</td>
+          <td class="num" title="${hz.est_eps !== null && hz.est_eps !== undefined ? `${hz.year}E EPS ${fmtNum(hz.est_eps, 2)}元` : ""}">${hz.forward_pe !== null && hz.forward_pe !== undefined ? `${fmtNum(hz.forward_pe, 1)}x` : "—"}</td>
+          <td class="center">${isFin ? "—" : valZoneBadge(hz.zone, hz.zone_label, hz.dist_l_pct, hz.dist_h_pct)}</td>
           <td class="num" style="font-size:15px;font-weight:800;color:${r.investable ? "var(--g-aa-fg)" : "var(--navy)"};">
             ${r.avg_score !== null ? r.avg_score.toFixed(2) : "—"}
           </td>
@@ -1856,8 +1953,7 @@
 
     // Mobile card view
     const mobileCardsHtml = recs.map((r, idx) => {
-      const v = r.valuation || {};
-      const ch = v.curr_horizon || {};
+      const hz = getHz(r);
       const gateTag = r.is_financial
         ? `<span class="tag">金融免評</span>`
         : (r.investable
@@ -1871,7 +1967,7 @@
                 <strong style="font-size:15px;">#${idx + 1} ${esc(r.stock_id)} ${esc(r.name)}</strong>
               </button>
               <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
-                ${esc(r.industry)} · 股價 ${fmtPrice(r.close_price)} · P/E ${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"} · 預估PE ${ch.forward_pe !== null && ch.forward_pe !== undefined ? `${fmtNum(ch.forward_pe, 1)}x` : "—"}
+                ${esc(r.industry)} · 股價 ${fmtPrice(r.close_price)} · P/E ${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"} · ${hz.year}E PE ${hz.forward_pe !== null && hz.forward_pe !== undefined ? `${fmtNum(hz.forward_pe, 1)}x` : "—"}
               </div>
             </div>
             <div style="text-align:right;">
@@ -1883,8 +1979,8 @@
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
             ${gateTag}
-            ${r.is_financial ? "" : valZoneBadge(v.zone, v.zone_label, v.dist_l_pct, v.dist_h_pct)}
-            ${v.sweet_spot ? `<span class="tag tag-pass">★ 雙軸甜蜜點</span>` : ""}
+            ${r.is_financial ? "" : valZoneBadge(hz.zone, hz.zone_label, hz.dist_l_pct, hz.dist_h_pct)}
+            ${hz.sweet_spot ? `<span class="tag tag-pass">★ 雙軸甜蜜點（${hz.year}E）</span>` : ""}
             ${(r.aux_warnings || []).length ? `<span class="tag tag-warn">⚠ ${r.aux_warnings.length} 項輔助警示</span>` : ""}
           </div>
           ${r.is_financial ? "" : `
@@ -1900,6 +1996,8 @@
           </div>
         </div>`;
     }).join("");
+
+    const topHz = topPick ? getHz(topPick) : null;
 
     area.innerHTML = `
       <div class="pk-summary-grid">
@@ -1923,14 +2021,20 @@
           <div class="kpi-val" style="font-size:17px;padding-top:4px;">
             ${topPick ? `${esc(topPick.stock_id)} ${esc(topPick.name)}` : "無合格標的"}
           </div>
-          <div class="kpi-sub">${topPick ? `總分 ${topPick.avg_score.toFixed(2)} · 預估PE ${topPick.valuation && topPick.valuation.curr_horizon && topPick.valuation.curr_horizon.forward_pe !== null ? `${fmtNum(topPick.valuation.curr_horizon.forward_pe, 1)}x` : (topPick.pe_ttm !== null ? `${fmtNum(topPick.pe_ttm, 1)}x` : "—")}` : "均未通過三道門檻"}</div>
+          <div class="kpi-sub">${topPick ? `總分 ${topPick.avg_score.toFixed(2)} · ${topHz.year}E PE ${topHz.forward_pe !== null ? `${fmtNum(topHz.forward_pe, 1)}x` : (topPick.pe_ttm !== null ? `${fmtNum(topPick.pe_ttm, 1)}x` : "—")}` : "均未通過三道門檻"}</div>
         </div>
       </div>
 
       <div class="card">
         <div class="section-title">
           <span>PK 橫向對比矩陣（依合格狀態與總分排序）</span>
-          <div style="display:flex;gap:5px;flex-wrap:wrap;">${groupBars}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <div class="history-toggle" role="group" aria-label="PK 估值年度切換">
+              <button type="button" class="history-toggle-btn ${!isNext ? "active" : ""}" data-pk-horizon="curr">${currYr}E 全年預估</button>
+              <button type="button" class="history-toggle-btn ${isNext ? "active" : ""}" data-pk-horizon="next">${nextYr}E 明年展望</button>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">${groupBars}</div>
+          </div>
         </div>
         <div class="section-note" style="margin:-6px 0 10px;">
           金框標記為該項指標群組最高分；點擊股票代號／名稱即可開啟單股深度健診、預估 EPS 評價與原始財報表。
@@ -1943,8 +2047,8 @@
                 <th class="sticky-col">排名 / 標的</th>
                 <th class="num">股價</th>
                 <th class="num">本益比</th>
-                <th class="num" title="依預估全年 EPS 計算之預估本益比">預估PE</th>
-                <th class="center" title="現價在近5年去極端歷史本益比區間的位階">估值位階</th>
+                <th class="num" title="依 ${activeYr}E 預估全年 EPS 計算之預估本益比">預估PE (${activeYr}E)</th>
+                <th class="center" title="直接對照 ${activeYr}E 合理低點 L、中線 M 與高點 H 的現價位置">現價位置</th>
                 <th class="num">平均分</th>
                 <th class="num">較上期</th>
                 <th class="center">營收</th>
@@ -1965,6 +2069,16 @@
         <div class="pk-cards-mobile">${mobileCardsHtml}</div>
       </div>
     `;
+
+    area.querySelectorAll("[data-pk-horizon]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextH = btn.dataset.pkHorizon;
+        if (nextH === state.valHorizon) return;
+        state.valHorizon = nextH;
+        syncGlobalHorizonUi();
+        renderPkComparison(data);
+      });
+    });
 
     area.querySelectorAll("[data-open-health]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2019,6 +2133,9 @@
   function renderMarketSummary() {
     if (!state.meta) return;
     const sm = state.meta.summary;
+    const { activeYr } = getHorizonYears();
+    const isNext = state.valHorizon === "next";
+    const sweetCnt = isNext ? (sm.sweet_spot_next_count ?? "—") : (sm.sweet_spot_count ?? "—");
     document.getElementById("market-summary-strip").innerHTML = `
       <div class="kpi-tile">
         <div class="kpi-label">已完整計分（非金融）</div>
@@ -2031,8 +2148,8 @@
         <div class="kpi-sub">占市場 ${(sm.investable_ge_30 / sm.scored_complete * 100).toFixed(1)}% · 嚴格≧3.2 共 ${sm.investable_strict_ge_32} 檔</div>
       </div>
       <div class="kpi-tile">
-        <div class="kpi-label">★ 雙軸甜蜜點（Z1+Z2 進場區）</div>
-        <div class="kpi-val" style="color:var(--g-a-fg);">${sm.sweet_spot_count ?? "—"}</div>
+        <div class="kpi-label">★ 雙軸甜蜜點（${activeYr}E Z1+Z2）</div>
+        <div class="kpi-val" style="color:var(--g-a-fg);">${sweetCnt}</div>
         <div class="kpi-sub">格局≧3.0 ＋ 高把握度 ＋ 距L≧-20%且低於中線</div>
       </div>
       <div class="kpi-tile">
@@ -2043,6 +2160,7 @@
   }
 
   async function loadMarketTable() {
+    syncGlobalHorizonUi();
     const m = state.market;
     const tbody = document.getElementById("mk-tbody");
     tbody.innerHTML = `<tr><td colspan="17" class="center" style="padding:28px;"><span class="spinner"></span> 載入中…</td></tr>`;
@@ -2054,6 +2172,7 @@
       strict_only: String(m.strict_only),
       sweet_spot_only: String(m.sweet_spot_only),
       val_band: m.val_band || "",
+      val_horizon: state.valHorizon || "curr",
       exclude_construction: String(m.exclude_construction),
       exclude_ky: String(m.exclude_ky),
       exclude_exempt: String(m.exclude_exempt),
@@ -2191,6 +2310,7 @@
 
   async function exportMarketCsv() {
     const m = state.market;
+    const { activeYr } = getHorizonYears();
     const qs = new URLSearchParams({
       q: m.q,
       industry: m.industry,
@@ -2198,6 +2318,7 @@
       strict_only: String(m.strict_only),
       sweet_spot_only: String(m.sweet_spot_only),
       val_band: m.val_band || "",
+      val_horizon: state.valHorizon || "curr",
       exclude_construction: String(m.exclude_construction),
       exclude_ky: String(m.exclude_ky),
       exclude_exempt: String(m.exclude_exempt),
@@ -2210,7 +2331,7 @@
     const data = await r.json();
     const header = [
       "代號", "名稱", "產業", "市場", "收盤價", "本益比", "近四季EPS",
-      "預估EPS", "預估本益比", "距低點L%", "距高點H%", "現價區間", "雙軸甜蜜點",
+      "預估年度", "預估EPS", "預估本益比", "距低點L%", "距高點H%", "現價區間", "雙軸甜蜜點",
       "平均總分", "較上期", "營收", "營益率", "稅後淨利YoY", "EPS評等", "存貨周轉", "自由現金流", "通過門檻",
     ];
     const lines = [header.join(",")];
@@ -2219,7 +2340,7 @@
       lines.push([
         s.stock_id, s.name, s.industry, s.market,
         s.close_price ?? "", s.pe_ttm ?? "", s.eps_ttm ?? "",
-        s.est_eps ?? "", s.forward_pe ?? "", s.val_dist_l_pct ?? "", s.val_dist_h_pct ?? "", s.val_zone_label ?? "", s.val_sweet_spot ? "Y" : "N",
+        s.est_year ? `${s.est_year}E` : "", s.est_eps ?? "", s.forward_pe ?? "", s.val_dist_l_pct ?? "", s.val_dist_h_pct ?? "", s.val_zone_label ?? "", s.val_sweet_spot ? "Y" : "N",
         s.avg_score ?? "", s.score_delta ?? "",
         g.rev_yoy ?? "", g.op_margin ?? "", g.ni_yoy ?? "", g.eps ?? "", g.inv_turnover ?? "", g.fcf ?? "",
         s.investable ? "Y" : "N",
@@ -2228,18 +2349,31 @@
     const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `tw_six_indicators_${state.meta ? state.meta.latest_ym : "export"}.csv`;
+    a.download = `tw_six_indicators_${state.meta ? state.meta.latest_ym : "export"}_${activeYr}E.csv`;
     a.click();
-    showToast(`已匯出前 ${Math.min(200, data.total)} 筆篩選結果`);
+    showToast(`已匯出前 ${Math.min(200, data.total)} 筆篩選結果（${activeYr}E）`);
   }
 
   function setupMarketControls() {
+    syncGlobalHorizonUi();
     const indSelect = document.getElementById("mk-industry");
     (state.meta.industries || []).forEach((ind) => {
       const opt = document.createElement("option");
       opt.value = ind.industry;
       opt.textContent = `${ind.industry} (${ind.count})`;
       indSelect.appendChild(opt);
+    });
+
+    document.querySelectorAll("[data-mk-horizon]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextH = btn.dataset.mkHorizon;
+        if (nextH === state.valHorizon) return;
+        state.valHorizon = nextH;
+        state.market.page = 1;
+        syncGlobalHorizonUi();
+        renderMarketSummary();
+        loadMarketTable();
+      });
     });
 
     let stimer = null;

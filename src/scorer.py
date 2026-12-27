@@ -943,6 +943,13 @@ def evaluate_valuation(
     rev_p6 = curr_snap.get("rev_periods_6") or []
 
     # 1. Historical annual table (up to 6 completed years for rolling lookback; display latest 5) & YTD High/Low
+    max_comp_yr = (
+        int(latest_yq[:4])
+        if (latest_yq and latest_yq.endswith("Q4"))
+        else (int(latest_yq[:4]) - 1 if latest_yq else None)
+    )
+    has_ytd_row = any(ar.get("is_ytd") for ar in annual_rows)
+    hl_by_year: Dict[int, Tuple[Optional[float], Optional[float]]] = {}
     all_hist_years = []
     ytd_high = None
     ytd_low = None
@@ -959,7 +966,18 @@ def evaluate_valuation(
             if px is not None:
                 ytd_high = round(max(ytd_high, px), 2) if ytd_high is not None else px
                 ytd_low = round(min(ytd_low, px), 2) if ytd_low is not None else px
+            hl_by_year[yr_v] = (ytd_low, ytd_high)
             continue
+        if max_comp_yr is not None and yr_v > max_comp_yr:
+            lo_use, hi_use = lo_v, hi_v
+            if not has_ytd_row and px is not None and latest_ym and yr_v == int(latest_ym[:4]):
+                hi_use = round(max(hi_use, px), 2) if hi_use is not None else px
+                lo_use = round(min(lo_use, px), 2) if lo_use is not None else px
+            if lo_use is not None or hi_use is not None:
+                hl_by_year[yr_v] = (lo_use, hi_use)
+            continue
+        if lo_v is not None or hi_v is not None:
+            hl_by_year[yr_v] = (lo_v, hi_v)
         pe_h = round(hi_v / eps_v, 2) if (hi_v and eps_v and eps_v > 0) else None
         pe_l = round(lo_v / eps_v, 2) if (lo_v and eps_v and eps_v > 0) else None
         valid_pe = bool(
@@ -1198,106 +1216,156 @@ def evaluate_valuation(
         "industry_fit": industry_fit,
     }
 
-    if est_eps_curr <= 0 or pe_low_5y is None or pe_high_5y is None:
-        confidence = "NA" if est_eps_curr <= 0 else "LOW"
-        confidence_label = "不適用本益比（預估虧損）" if est_eps_curr <= 0 else "歷史PE樣本不足"
+    if pe_low_5y is None or pe_high_5y is None:
+        base_conf_if_pos = "LOW"
+        base_conf_label_if_pos = "歷史PE樣本不足"
     elif not industry_fit:
-        confidence = "LOW"
-        confidence_label = "低把握度（營建入帳波動大）"
+        base_conf_if_pos = "LOW"
+        base_conf_label_if_pos = "低把握度（營建入帳波動大）"
     elif has_zero or (avg_score is not None and avg_score < 2.0) or est_net_margin_pct < 1.5:
-        confidence = "LOW"
-        confidence_label = "低把握度（基本面偏弱或微利）"
+        base_conf_if_pos = "LOW"
+        base_conf_label_if_pos = "低把握度（基本面偏弱或微利）"
     elif geju_pass and margin_stable and fcf_clean:
-        confidence = "HIGH"
-        confidence_label = "高把握度（淨利率與現金流穩健）"
+        base_conf_if_pos = "HIGH"
+        base_conf_label_if_pos = "高把握度（淨利率與現金流穩健）"
     else:
-        confidence = "MEDIUM"
-        confidence_label = "中把握度（留意淨利率或業外波動）"
+        base_conf_if_pos = "MEDIUM"
+        base_conf_label_if_pos = "中把握度（留意淨利率或業外波動）"
 
-    # 6. Compute primary valuation metrics (Current Year + 5Y Trimmed Band)
-    forward_pe = round(px / est_eps_curr, 1) if (px and est_eps_curr > 0) else None
-    forward_pe_next = round(px / est_eps_next, 1) if (px and est_eps_next > 0) else None
+    if est_eps_curr <= 0:
+        confidence = "NA"
+        confidence_label = "不適用本益比（預估虧損）"
+    else:
+        confidence = base_conf_if_pos
+        confidence_label = base_conf_label_if_pos
 
-    target_high = None
-    target_low = None
-    high_fulfill_px = None
-    low_fulfill_px = None
-    high_fulfilled = None
-    low_fulfilled = None
-    target_mid = None
-    dist_l_pct = None
-    dist_m_pct = None
-    dist_h_pct = None
-    upside_pct = None
-    downside_pct = None
-    band_pos_pct = None
-    reward_risk = None
-    favorable_rr = False
-    zone = "NA"
-    zone_label = "不適用"
+    # 6. Compute horizon valuation metrics (Current Year & Next Year + 5Y Trimmed Band)
+    def _compute_horizon_band(est_eps_h: float, hl_pair: Optional[Tuple[Optional[float], Optional[float]]]) -> Dict[str, Any]:
+        h_conf = "NA" if (est_eps_h is None or est_eps_h <= 0) else base_conf_if_pos
+        fpe_h = round(px / est_eps_h, 1) if (px and est_eps_h > 0) else None
+        out: Dict[str, Any] = {
+            "forward_pe": fpe_h,
+            "target_low": None,
+            "target_mid": None,
+            "target_high": None,
+            "low_fulfill_px": None,
+            "high_fulfill_px": None,
+            "low_fulfilled": None,
+            "high_fulfilled": None,
+            "dist_l_pct": None,
+            "dist_m_pct": None,
+            "dist_h_pct": None,
+            "upside_pct": None,
+            "downside_pct": None,
+            "band_pos_pct": None,
+            "reward_risk": None,
+            "favorable_rr": False,
+            "trough_pe_warning": False,
+            "zone": "NA",
+            "zone_label": "不適用",
+            "confidence": h_conf,
+            "sweet_spot": False,
+        }
+        if px and px > 0 and est_eps_h > 0 and pe_low_5y and pe_high_5y and pe_high_5y > pe_low_5y:
+            tl = round(pe_low_5y * est_eps_h, 2)
+            th = round(pe_high_5y * est_eps_h, 2)
+            tm = round(0.5 * (tl + th), 2)
+            h_fp = round(th / 1.05, 2)
+            l_fp = round(tl * 1.10, 2)
+            h_lo_hl, h_hi_hl = hl_pair if hl_pair else (None, None)
+            hi_ful = bool(h_hi_hl >= h_fp) if h_hi_hl is not None else None
+            lo_ful = bool(h_lo_hl <= l_fp) if h_lo_hl is not None else None
 
-    if px and px > 0 and est_eps_curr > 0 and pe_low_5y and pe_high_5y and pe_high_5y > pe_low_5y:
-        target_low = round(pe_low_5y * est_eps_curr, 2)
-        target_high = round(pe_high_5y * est_eps_curr, 2)
-        target_mid = round(0.5 * (target_low + target_high), 2)
-        high_fulfill_px = round(target_high / 1.05, 2)
-        low_fulfill_px = round(target_low * 1.10, 2)
-        if ytd_high is not None and ytd_year == curr_yr:
-            high_fulfilled = bool(ytd_high >= high_fulfill_px)
-        if ytd_low is not None and ytd_year == curr_yr:
-            low_fulfilled = bool(ytd_low <= low_fulfill_px)
+            dl = round((px / tl - 1.0) * 100.0, 1)
+            dm = round((px / tm - 1.0) * 100.0, 1)
+            dh = round((px / th - 1.0) * 100.0, 1)
+            up = round((th / px - 1.0) * 100.0, 1)
+            dn = round((tl / px - 1.0) * 100.0, 1)
+            bpos = round((px - tl) / (th - tl) * 100.0, 1) if th > tl + 0.01 else 50.0
 
-        dist_l_pct = round((px / target_low - 1.0) * 100.0, 1)
-        dist_m_pct = round((px / target_mid - 1.0) * 100.0, 1)
-        dist_h_pct = round((px / target_high - 1.0) * 100.0, 1)
-        upside_pct = round((target_high / px - 1.0) * 100.0, 1)
-        downside_pct = round((target_low / px - 1.0) * 100.0, 1)
-        if target_high > target_low + 0.01:
-            band_pos_pct = round((px - target_low) / (target_high - target_low) * 100.0, 1)
-        else:
-            band_pos_pct = 50.0
-
-        risk_abs = abs(min(0.0, downside_pct))
-        if upside_pct > 0 and risk_abs >= 1.0:
-            reward_risk = round(upside_pct / risk_abs, 2)
-        elif upside_pct > 0 and risk_abs < 1.0:
-            reward_risk = None
-        else:
-            reward_risk = 0.0
-        favorable_rr = bool(upside_pct > risk_abs)
-
-        trough_pe_warning = bool(dist_l_pct < -20.0)
-        if trough_pe_warning:
-            zone = "EXTREME_LOW"
-            zone_label = "遠低於 L（低基期失真）"
-        elif px < target_low:
-            zone = "BELOW_L"
-            zone_label = "低於低點 L（抗跌折價區）"
-        elif px <= target_mid:
-            zone = "L_TO_MID"
-            zone_label = "L～中線（核心修復區）"
-        elif px <= target_high:
-            zone = "MID_TO_H"
-            zone_label = "中線～H（穩健趨勢區）"
-        else:
-            zone = "RERATING_OR_HOT"
-            if investable and (rev_tracking == "BEAT" or margin_tracking == "BEAT"):
-                zone_label = "超過高點 H（業績超預期）"
+            risk_abs = abs(min(0.0, dn))
+            if up > 0 and risk_abs >= 1.0:
+                rr = round(up / risk_abs, 2)
+            elif up > 0 and risk_abs < 1.0:
+                rr = None
             else:
-                zone_label = "超過高點 H（無驚喜追高風險）"
-    else:
-        trough_pe_warning = False
+                rr = 0.0
+            fav_rr = bool(up > risk_abs)
 
-    sweet_spot = bool(
-        investable
-        and confidence == "HIGH"
-        and dist_l_pct is not None
-        and dist_l_pct >= -20.0
-        and target_mid is not None
-        and px is not None
-        and px <= target_mid
-        and not trough_pe_warning
-    )
+            trough_warn = bool(dl < -20.0)
+            if trough_warn:
+                z = "EXTREME_LOW"
+                z_lbl = "遠低於 L（低基期失真）"
+            elif px < tl:
+                z = "BELOW_L"
+                z_lbl = "低於低點 L（抗跌折價區）"
+            elif px <= tm:
+                z = "L_TO_MID"
+                z_lbl = "L～中線（核心修復區）"
+            elif px <= th:
+                z = "MID_TO_H"
+                z_lbl = "中線～H（穩健趨勢區）"
+            else:
+                z = "RERATING_OR_HOT"
+                if investable and (rev_tracking == "BEAT" or margin_tracking == "BEAT"):
+                    z_lbl = "超過高點 H（業績超預期）"
+                else:
+                    z_lbl = "超過高點 H（無驚喜追高風險）"
+
+            sw = bool(
+                investable
+                and h_conf == "HIGH"
+                and dl >= -20.0
+                and px <= tm
+                and not trough_warn
+            )
+            out.update({
+                "target_low": tl,
+                "target_mid": tm,
+                "target_high": th,
+                "low_fulfill_px": l_fp,
+                "high_fulfill_px": h_fp,
+                "low_fulfilled": lo_ful,
+                "high_fulfilled": hi_ful,
+                "dist_l_pct": dl,
+                "dist_m_pct": dm,
+                "dist_h_pct": dh,
+                "upside_pct": up,
+                "downside_pct": dn,
+                "band_pos_pct": bpos,
+                "reward_risk": rr,
+                "favorable_rr": fav_rr,
+                "trough_pe_warning": trough_warn,
+                "zone": z,
+                "zone_label": z_lbl,
+                "sweet_spot": sw,
+            })
+        return out
+
+    curr_band = _compute_horizon_band(est_eps_curr, hl_by_year.get(curr_yr))
+    next_band = _compute_horizon_band(est_eps_next, hl_by_year.get(next_yr))
+
+    forward_pe = curr_band["forward_pe"]
+    forward_pe_next = next_band["forward_pe"]
+    target_high = curr_band["target_high"]
+    target_low = curr_band["target_low"]
+    high_fulfill_px = curr_band["high_fulfill_px"]
+    low_fulfill_px = curr_band["low_fulfill_px"]
+    high_fulfilled = curr_band["high_fulfilled"]
+    low_fulfilled = curr_band["low_fulfilled"]
+    target_mid = curr_band["target_mid"]
+    dist_l_pct = curr_band["dist_l_pct"]
+    dist_m_pct = curr_band["dist_m_pct"]
+    dist_h_pct = curr_band["dist_h_pct"]
+    upside_pct = curr_band["upside_pct"]
+    downside_pct = curr_band["downside_pct"]
+    band_pos_pct = curr_band["band_pos_pct"]
+    reward_risk = curr_band["reward_risk"]
+    favorable_rr = curr_band["favorable_rr"]
+    zone = curr_band["zone"]
+    zone_label = curr_band["zone_label"]
+    trough_pe_warning = curr_band["trough_pe_warning"]
+    sweet_spot = curr_band["sweet_spot"]
 
     # 7. Rolling 12-Checkpoint Historical Fair-Value Band & Price Trajectory (Zero Look-Ahead)
     val_history: List[Dict[str, Any]] = []
@@ -1484,7 +1552,7 @@ def evaluate_valuation(
         "curr_horizon": {
             "year": curr_yr,
             "est_eps": est_eps_curr,
-            "forward_pe": forward_pe,
+            **curr_band,
             "known_qs": known_qs_lbl,
             "known_q_eps": round(known_q_eps, 2),
             "known_q_ni_m": round(known_q_ni_k / 1000.0, 2),
@@ -1500,7 +1568,7 @@ def evaluate_valuation(
             "year": next_yr,
             "est_rev_yoy_pct": next_yoy_pct,
             "est_eps": est_eps_next,
-            "forward_pe": forward_pe_next,
+            **next_band,
             "base_full_rev_m": round(est_full_rev_curr_k / 1000.0, 1),
             "est_full_rev_m": round(est_full_rev_next_k / 1000.0, 1),
         },
@@ -1574,21 +1642,28 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
         if cr["close_price"] is not None:
             cp_price_map.setdefault(cr["stock_id"], {})[cr["ym"]] = float(cr["close_price"])
 
+    nonfin_ids = {c["stock_id"] for c in companies if not c["is_financial"]}
+    min_cov = max(1, int(len(nonfin_ids) * 0.5))
+
     rev_map: Dict[str, Dict[str, dict]] = {}
-    latest_ym_global = ""
+    ym_cov: Dict[str, set] = {}
     for r in all_revs:
         d = dict(r)
         rev_map.setdefault(d["stock_id"], {})[d["ym"]] = d
-        if d["ym"] > latest_ym_global:
-            latest_ym_global = d["ym"]
+        if d["stock_id"] in nonfin_ids:
+            ym_cov.setdefault(d["ym"], set()).add(d["stock_id"])
+    qual_yms = [ym for ym in sorted(ym_cov.keys()) if len(ym_cov[ym]) >= min_cov]
+    latest_ym_global = qual_yms[-1] if qual_yms else (max(r["ym"] for r in all_revs) if all_revs else "")
 
     q_map: Dict[str, List[dict]] = {}
-    latest_yq_global = ""
+    yq_cov: Dict[str, set] = {}
     for r in all_qs:
         d = dict(r)
         q_map.setdefault(d["stock_id"], []).append(d)
-        if d["yq"] > latest_yq_global:
-            latest_yq_global = d["yq"]
+        if d["stock_id"] in nonfin_ids:
+            yq_cov.setdefault(d["yq"], set()).add(d["stock_id"])
+    qual_yqs = [yq for yq in sorted(yq_cov.keys()) if len(yq_cov[yq]) >= min_cov]
+    latest_yq_global = qual_yqs[-1] if qual_yqs else (max(r["yq"] for r in all_qs) if all_qs else "")
 
     checkpoints = build_checkpoints(latest_ym_global, latest_yq_global)
 
@@ -1766,6 +1841,12 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
     investable_all = [s for s in complete_nonfin if s["investable"]]
     strict_all = [s for s in complete_nonfin if s["investable_strict"]]
     sweet_all = [s for s in complete_nonfin if (s.get("valuation") or {}).get("sweet_spot")]
+    sweet_next_all = [
+        s for s in complete_nonfin
+        if ((s.get("valuation") or {}).get("next_horizon") or {}).get("sweet_spot")
+    ]
+    curr_est_year = int(checkpoints[-1][1][:4]) if checkpoints else int(latest_ym_global[:4])
+    next_est_year = curr_est_year + 1
 
     payload = {
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -1780,7 +1861,10 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
             "partial_data": sum(1 for s in scored_stocks if s["status"] == "PARTIAL"),
             "investable_ge_30": len(investable_all),
             "investable_strict_ge_32": len(strict_all),
+            "curr_est_year": curr_est_year,
+            "next_est_year": next_est_year,
             "sweet_spot_count": len(sweet_all),
+            "sweet_spot_next_count": len(sweet_next_all),
             "market_mean_score": round(sum(s["avg_score"] for s in complete_nonfin) / max(1, len(complete_nonfin)), 2),
         },
         "industries": industry_summary,

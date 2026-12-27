@@ -70,10 +70,44 @@ def load_data() -> None:
 load_data()
 
 
-def compact_stock(s: Dict[str, Any]) -> Dict[str, Any]:
-    items = s.get("items", {})
+def get_val_view(s: Dict[str, Any], val_horizon: str = "curr") -> Dict[str, Any]:
     val = s.get("valuation") or {}
-    ch = val.get("curr_horizon") or {}
+    hz_key = "next_horizon" if val_horizon == "next" else "curr_horizon"
+    hd = val.get(hz_key) or {}
+    if val_horizon == "next":
+        return {
+            "est_eps": hd.get("est_eps"),
+            "est_year": hd.get("year"),
+            "forward_pe": hd.get("forward_pe"),
+            "band_pos_pct": hd.get("band_pos_pct"),
+            "dist_l_pct": hd.get("dist_l_pct"),
+            "dist_m_pct": hd.get("dist_m_pct"),
+            "dist_h_pct": hd.get("dist_h_pct"),
+            "upside_pct": hd.get("upside_pct"),
+            "zone": hd.get("zone", "NA"),
+            "zone_label": hd.get("zone_label", "—"),
+            "confidence": hd.get("confidence", "NA"),
+            "sweet_spot": bool(hd.get("sweet_spot", False)),
+        }
+    return {
+        "est_eps": hd.get("est_eps"),
+        "est_year": hd.get("year"),
+        "forward_pe": hd.get("forward_pe"),
+        "band_pos_pct": hd.get("band_pos_pct") if "band_pos_pct" in hd else val.get("band_pos_pct"),
+        "dist_l_pct": hd.get("dist_l_pct") if "dist_l_pct" in hd else val.get("dist_l_pct"),
+        "dist_m_pct": hd.get("dist_m_pct") if "dist_m_pct" in hd else val.get("dist_m_pct"),
+        "dist_h_pct": hd.get("dist_h_pct") if "dist_h_pct" in hd else val.get("dist_h_pct"),
+        "upside_pct": hd.get("upside_pct") if "upside_pct" in hd else val.get("upside_pct"),
+        "zone": hd.get("zone", val.get("zone", "NA")),
+        "zone_label": hd.get("zone_label", val.get("zone_label", "—")),
+        "confidence": hd.get("confidence", val.get("confidence", "NA")),
+        "sweet_spot": bool(hd.get("sweet_spot", val.get("sweet_spot", False))),
+    }
+
+
+def compact_stock(s: Dict[str, Any], val_horizon: str = "curr") -> Dict[str, Any]:
+    items = s.get("items", {})
+    vv = get_val_view(s, val_horizon)
     return {
         "stock_id": s["stock_id"],
         "name": s["name"],
@@ -86,18 +120,18 @@ def compact_stock(s: Dict[str, Any]) -> Dict[str, Any]:
         "close_price": s.get("close_price"),
         "pe_ttm": s.get("pe_ttm"),
         "eps_ttm": s.get("eps_ttm"),
-        "est_eps": ch.get("est_eps"),
-        "est_year": ch.get("year"),
-        "forward_pe": ch.get("forward_pe"),
-        "val_pos_pct": val.get("band_pos_pct"),
-        "val_dist_l_pct": val.get("dist_l_pct"),
-        "val_dist_m_pct": val.get("dist_m_pct"),
-        "val_dist_h_pct": val.get("dist_h_pct"),
-        "val_upside_pct": val.get("upside_pct"),
-        "val_zone": val.get("zone", "NA"),
-        "val_zone_label": val.get("zone_label", "—"),
-        "val_conf": val.get("confidence", "NA"),
-        "val_sweet_spot": bool(val.get("sweet_spot", False)),
+        "est_eps": vv["est_eps"],
+        "est_year": vv["est_year"],
+        "forward_pe": vv["forward_pe"],
+        "val_pos_pct": vv["band_pos_pct"],
+        "val_dist_l_pct": vv["dist_l_pct"],
+        "val_dist_m_pct": vv["dist_m_pct"],
+        "val_dist_h_pct": vv["dist_h_pct"],
+        "val_upside_pct": vv["upside_pct"],
+        "val_zone": vv["zone"],
+        "val_zone_label": vv["zone_label"],
+        "val_conf": vv["confidence"],
+        "val_sweet_spot": vv["sweet_spot"],
         "avg_score": s.get("avg_score"),
         "prev_score": s.get("prev_score"),
         "score_delta": s.get("score_delta"),
@@ -296,6 +330,7 @@ def api_market(
     min_upside: Optional[float] = Query(None),
     max_upside: Optional[float] = Query(None),
     val_band: str = Query(""),
+    val_horizon: str = Query("curr"),
     investable_only: bool = Query(False),
     strict_only: bool = Query(False),
     sweet_spot_only: bool = Query(False),
@@ -312,6 +347,7 @@ def api_market(
     q_raw = q.strip()
     q_norm = norm_tw_name(q_raw)
     vb = val_band.strip().lower()
+    hz_mode = "next" if val_horizon.strip().lower() == "next" else "curr"
 
     for s in STATE["payload"]["stocks"]:
         if s.get("is_financial"):
@@ -324,10 +360,11 @@ def api_market(
             continue
         if strict_only and not s.get("investable_strict"):
             continue
-        if sweet_spot_only and not (s.get("valuation") or {}).get("sweet_spot"):
+        vv = get_val_view(s, hz_mode)
+        if sweet_spot_only and not vv["sweet_spot"]:
             continue
         if vb:
-            vz = (s.get("valuation") or {}).get("zone", "NA")
+            vz = vv["zone"]
             if vb == "below_l" and vz != "BELOW_L":
                 continue
             elif vb == "l_to_mid" and vz != "L_TO_MID":
@@ -341,11 +378,11 @@ def api_market(
             elif vb == "extreme_low" and vz != "EXTREME_LOW":
                 continue
         if min_upside is not None:
-            up_v = (s.get("valuation") or {}).get("upside_pct")
+            up_v = vv["upside_pct"]
             if up_v is None or up_v < min_upside:
                 continue
         if max_upside is not None:
-            up_v = (s.get("valuation") or {}).get("upside_pct")
+            up_v = vv["upside_pct"]
             if up_v is None or up_v > max_upside:
                 continue
         if exclude_construction and s.get("is_construction"):
@@ -377,19 +414,19 @@ def api_market(
             v = s.get("pe_ttm")
             return (present(v), v if v is not None else (999999 if not reverse else -1), s["stock_id"])
         if sort == "forward_pe":
-            v = ((s.get("valuation") or {}).get("curr_horizon") or {}).get("forward_pe")
+            v = get_val_view(s, hz_mode)["forward_pe"]
             return (present(v), v if v is not None else (999999 if not reverse else -1), s["stock_id"])
         if sort == "val_dist_l_pct":
-            v = (s.get("valuation") or {}).get("dist_l_pct")
+            v = get_val_view(s, hz_mode)["dist_l_pct"]
             return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
         if sort == "val_dist_h_pct":
-            v = (s.get("valuation") or {}).get("dist_h_pct")
+            v = get_val_view(s, hz_mode)["dist_h_pct"]
             return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
         if sort == "val_pos_pct":
-            v = (s.get("valuation") or {}).get("band_pos_pct")
+            v = get_val_view(s, hz_mode)["band_pos_pct"]
             return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
         if sort == "val_upside_pct":
-            v = (s.get("valuation") or {}).get("upside_pct")
+            v = get_val_view(s, hz_mode)["upside_pct"]
             return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
         if sort == "close_price":
             v = s.get("close_price")
@@ -408,13 +445,14 @@ def api_market(
     rows.sort(key=sort_key, reverse=reverse)
     total = len(rows)
     start = (page - 1) * page_size
-    page_rows = [compact_stock(x) for x in rows[start : start + page_size]]
+    page_rows = [compact_stock(x, hz_mode) for x in rows[start : start + page_size]]
 
     return {
         "total": total,
         "page": page,
         "page_size": page_size,
         "total_pages": max(1, (total + page_size - 1) // page_size),
+        "val_horizon": hz_mode,
         "results": page_rows,
     }
 

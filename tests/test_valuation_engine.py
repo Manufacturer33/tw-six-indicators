@@ -267,9 +267,111 @@ def test_scored_market_payload_integrity() -> None:
     assert const_sweet == [], f"Construction stocks must not be sweet_spot: {const_sweet}"
 
 
+def test_year_rollover_incomplete_annual_excluded() -> None:
+    comp = {"stock_id": "8888", "name": "跨年測試", "close_price": 100.0, "is_construction": False}
+    revs = {}
+    for yr in (2025, 2026):
+        for m in range(1, 13):
+            revs[f"{yr}-{m:02d}"] = {"rev_curr": 100000.0, "yoy_pct": 10.0}
+    revs["2027-01"] = {"rev_curr": 110000.0, "yoy_pct": 10.0}
+    revs["2027-02"] = {"rev_curr": 110000.0, "yoy_pct": 10.0}
+
+    qs = []
+    for yq in ("2025Q1", "2025Q2", "2025Q3", "2025Q4", "2026Q1", "2026Q2", "2026Q3"):
+        qs.append({
+            "yq": yq,
+            "revenue": 300000.0,
+            "op_income": 45000.0,
+            "op_margin": 15.0,
+            "pretax_income": 45000.0,
+            "non_op_income": 0.0,
+            "net_income": 36000.0,
+            "eps": 1.80,
+            "common_stock": 200000.0,
+            "fcf": 20000.0,
+        })
+
+    # Simulate 2027-01-03 state: 2026 is is_ytd=0 with eps=None (2026Q4 due Mar 31), 2027 is is_ytd=1
+    annual_rows = [
+        {"year": 2021, "eps": 4.0, "high_price": 60.0, "low_price": 40.0, "is_ytd": 0},
+        {"year": 2022, "eps": 4.5, "high_price": 67.5, "low_price": 45.0, "is_ytd": 0},
+        {"year": 2023, "eps": 5.0, "high_price": 75.0, "low_price": 50.0, "is_ytd": 0},
+        {"year": 2024, "eps": 5.5, "high_price": 82.5, "low_price": 55.0, "is_ytd": 0},
+        {"year": 2025, "eps": 6.0, "high_price": 90.0, "low_price": 60.0, "is_ytd": 0},
+        {"year": 2026, "eps": None, "high_price": 120.0, "low_price": 70.0, "is_ytd": 0},
+        {"year": 2027, "eps": None, "high_price": 102.0, "low_price": 98.0, "is_ytd": 1},
+    ]
+    rev_p6 = [{"label": f"2026/{m:02d}", "yoy": 10.0, "rev_m": 100.0} for m in range(7, 13)]
+    val_jan = evaluate_valuation(
+        comp=comp,
+        revs=revs,
+        qs=qs,
+        annual_rows=annual_rows,
+        curr_snap={"ym": "2026-12", "yq": "2026Q3", "is_complete": True, "has_zero_item": False, "rev_periods_6": rev_p6},
+        avg_score=3.5,
+        investable=True,
+        aux_warnings=[],
+    )
+    assert [r["year"] for r in val_jan["hist_years"]] == [2021, 2022, 2023, 2024, 2025], (
+        f"Incomplete 2026 must not enter hist_years: {[r['year'] for r in val_jan['hist_years']]}"
+    )
+    assert val_jan["curr_horizon"]["year"] == 2026
+    assert val_jan["next_horizon"]["year"] == 2027
+    # 2026 H/L (70..120) preserved for 2026 fulfillment even though 2027 is is_ytd=1
+    assert val_jan["curr_horizon"]["high_fulfilled"] is True
+    assert val_jan["curr_horizon"]["low_fulfilled"] is True
+
+    # Simulate 2027-03-11 state: 2027-02 merged revenue is active -> rolls to 2027E/2028E
+    rev_p6_feb = rev_p6[1:] + [{"label": "2027/01-02", "yoy": 10.0, "rev_m": 220.0}]
+    val_mar = evaluate_valuation(
+        comp=comp,
+        revs=revs,
+        qs=qs,
+        annual_rows=annual_rows,
+        curr_snap={"ym": "2027-02", "yq": "2026Q3", "is_complete": True, "has_zero_item": False, "rev_periods_6": rev_p6_feb},
+        avg_score=3.5,
+        investable=True,
+        aux_warnings=[],
+    )
+    assert val_mar["curr_horizon"]["year"] == 2027
+    assert val_mar["next_horizon"]["year"] == 2028
+    assert [r["year"] for r in val_mar["hist_years"]] == [2021, 2022, 2023, 2024, 2025]
+
+
+def test_dual_horizon_market_screening() -> None:
+    path = os.path.join(ROOT, "data", "scored_market.json")
+    with open(path, encoding="utf-8") as f:
+        payload = json.load(f)
+
+    sm = payload["summary"]
+    by_id = {s["stock_id"]: s for s in payload["stocks"]}
+
+    assert sm["curr_est_year"] == 2026, f"Expected curr_est_year=2026, got {sm.get('curr_est_year')}"
+    assert sm["next_est_year"] == 2027, f"Expected next_est_year=2027, got {sm.get('next_est_year')}"
+    assert sm["sweet_spot_count"] == 67, f"Expected sweet_spot_count=67, got {sm.get('sweet_spot_count')}"
+    assert sm["sweet_spot_next_count"] == 65, f"Expected sweet_spot_next_count=65, got {sm.get('sweet_spot_next_count')}"
+
+    actual_next_sweet = sum(
+        1 for s in payload["stocks"]
+        if s.get("status") == "SCORED"
+        and not s.get("is_financial")
+        and ((s.get("valuation") or {}).get("next_horizon") or {}).get("sweet_spot")
+    )
+    assert actual_next_sweet == sm["sweet_spot_next_count"]
+
+    tv = by_id["2330"]["valuation"]
+    ch, nh = tv["curr_horizon"], tv["next_horizon"]
+    assert ch["zone"] == "MID_TO_H" and ch["sweet_spot"] is False
+    assert nh["zone"] == "L_TO_MID" and nh["sweet_spot"] is True
+    assert nh["year"] == 2027 and ch["year"] == 2026
+    assert ch["dist_l_pct"] == tv["dist_l_pct"] and ch["dist_h_pct"] == tv["dist_h_pct"]
+
+
 if __name__ == "__main__":
     test_pdf_p13_pe_outlier_trimming()
     test_pdf_p11_three_part_splicing_and_fulfillment()
     test_5340_pe_low_outlier_symmetry()
     test_scored_market_payload_integrity()
-    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, 2207/5340/6863 direct L/M/H, Ch.22, par-value scaling, 12-period val_history, guardrails)")
+    test_year_rollover_incomplete_annual_excluded()
+    test_dual_horizon_market_screening()
+    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, 2207/5340/6863 direct L/M/H, Ch.22, par-value scaling, 12-period val_history, rollover, dual-horizon)")
