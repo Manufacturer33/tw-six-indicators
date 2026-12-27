@@ -123,6 +123,13 @@ def init_db(conn: sqlite3.Connection) -> None:
             is_ytd INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (stock_id, year)
         );
+        CREATE TABLE IF NOT EXISTS checkpoint_prices (
+            stock_id TEXT NOT NULL,
+            ym TEXT NOT NULL,
+            close_price REAL,
+            ref_date TEXT,
+            PRIMARY KEY (stock_id, ym)
+        );
         """
     )
     conn.commit()
@@ -607,7 +614,7 @@ def main():
         "InvestingCashflow",
         "LongTermLiabilitiesRatio",
     ]
-    hist5_start_yq = f"{lat_yr - 5}Q1"
+    hist5_start_yq = f"{lat_yr - 6}Q1"
     mf_data: Dict[str, Dict[Tuple[str, str], float]] = {}
     mops_ind_map: Dict[str, str] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
@@ -750,10 +757,10 @@ def main():
         comp_rows,
     )
 
-    print("6/6 Fetching 5-year annual intraday High/Low & YTD range for PE band valuation...", flush=True)
+    print("6/6 Fetching 6-year annual intraday High/Low, YTD range & checkpoint prices for PE band valuation...", flush=True)
     tw_tz = dt.timezone(dt.timedelta(hours=8))
     curr_cal_yr = dt.datetime.now(tw_tz).year
-    val_start_yr = lat_yr - 5
+    val_start_yr = lat_yr - 6
     # Annual EPS from single_q_is + mf_data["EPS"] across completed years [val_start_yr .. curr_cal_yr - 1]
     annual_eps_map: Dict[Tuple[str, int], float] = {}
     midyear_split_map: Dict[Tuple[str, int], float] = {}
@@ -804,7 +811,7 @@ def main():
             tls.s = ys
         return tls.s
 
-    def _fetch_y_hl(idx_sid: Tuple[int, str]) -> Tuple[str, Dict[int, Tuple[float, float]]]:
+    def _fetch_y_hl(idx_sid: Tuple[int, str]) -> Tuple[str, Dict[int, Tuple[float, float]], Dict[str, Tuple[float, float]]]:
         idx, sid = idx_sid
         mkt = active_companies[sid]["market"]
         exts = (".TW", ".TWO") if mkt == "twse" else (".TWO", ".TW")
@@ -827,17 +834,25 @@ def main():
                     ts_l = yjs.get("timestamp") or []
                     qt = (yjs.get("indicators", {}).get("quote") or [{}])[0]
                     hi_l, lo_l = qt.get("high") or [], qt.get("low") or []
+                    op_l, cl_l = qt.get("open") or [], qt.get("close") or []
                     sps = sorted((yjs.get("events", {}).get("splits") or {}).values(), key=lambda x: x.get("date", 0))
                     if not ts_l:
                         break
                     by_y_m: Dict[int, List[Tuple[int, float, float]]] = {}
+                    m_oc: Dict[str, Tuple[float, float]] = {}
                     has_sp_yr = {dt.datetime.fromtimestamp(sp["date"], tw_tz).year: True for sp in sps if "date" in sp}
-                    for t_v, h_v, l_v in zip(ts_l, hi_l, lo_l):
-                        if h_v is None or l_v is None or h_v <= 0 or l_v <= 0:
-                            continue
-                        yv = dt.datetime.fromtimestamp(t_v, tw_tz).year
-                        if val_start_yr <= yv <= curr_cal_yr:
+                    for i_t, t_v in enumerate(ts_l):
+                        h_v = hi_l[i_t] if i_t < len(hi_l) else None
+                        l_v = lo_l[i_t] if i_t < len(lo_l) else None
+                        o_v = op_l[i_t] if i_t < len(op_l) else None
+                        c_v = cl_l[i_t] if i_t < len(cl_l) else None
+                        dt_tw = dt.datetime.fromtimestamp(t_v, tw_tz)
+                        yv, mv = dt_tw.year, dt_tw.month
+                        if h_v is not None and l_v is not None and h_v > 0 and l_v > 0 and val_start_yr <= yv <= curr_cal_yr:
                             by_y_m.setdefault(yv, []).append((t_v, float(l_v), float(h_v)))
+                        if c_v is not None and c_v > 0 and yv >= curr_cal_yr - 2:
+                            ov_f = float(o_v) if (o_v is not None and o_v > 0) else float(c_v)
+                            m_oc[f"{yv:04d}-{mv:02d}"] = (ov_f, float(c_v))
                     out_m: Dict[int, Tuple[float, float]] = {}
                     for yv, ml in by_y_m.items():
                         y_end = int(dt.datetime(yv, 12, 31, 23, 59, 59, tzinfo=tw_tz).timestamp())
@@ -864,19 +879,23 @@ def main():
                         if hi_f >= lo_f > 0:
                             out_m[yv] = (round(lo_f, 2), round(hi_f, 2))
                     if out_m:
-                        return sid, out_m
+                        return sid, out_m, m_oc
                 except Exception:
                     time.sleep(0.25)
-        return sid, {}
+        return sid, {}, {}
 
     y_hl_all: Dict[str, Dict[int, Tuple[float, float]]] = {}
+    y_oc_all: Dict[str, Dict[str, Tuple[float, float]]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
-        for sid, ymap in ex.map(_fetch_y_hl, enumerate(all_codes)):
+        for sid, ymap, ocmap in ex.map(_fetch_y_hl, enumerate(all_codes)):
             y_hl_all[sid] = ymap
+            y_oc_all[sid] = ocmap
 
     val_rows = []
+    cp_rows = []
     for sid in all_codes:
         ymap = y_hl_all.get(sid, {})
+        ocmap = y_oc_all.get(sid, {})
         for yr_i in range(val_start_yr, curr_cal_yr):
             ev = annual_eps_map.get((sid, yr_i))
             hl = ymap.get(yr_i)
@@ -887,6 +906,7 @@ def main():
                 val_rows.append((sid, yr_i, ev, hv, lv, 0))
         hl_curr = ymap.get(curr_cal_yr)
         cp = prices.get(sid, {}).get("close_price")
+        pdate = prices.get(sid, {}).get("price_date")
         if hl_curr:
             lv, hv = hl_curr
             if cp is not None:
@@ -895,11 +915,32 @@ def main():
         elif cp is not None:
             val_rows.append((sid, curr_cal_yr, None, round(cp, 2), round(cp, 2), 1))
 
+        # Populate checkpoint_prices (on today's split-adjusted share basis) for each fetched revenue month
+        for ry, rm in months_to_fetch:
+            ym_k = f"{ry:04d}-{rm:02d}"
+            if ym_k == ym_end and cp is not None:
+                cp_rows.append((sid, ym_k, round(cp, 2), pdate or f"{curr_cal_yr}"))
+                continue
+            ann_y, ann_m = (ry + 1, 1) if rm == 12 else (ry, rm + 1)
+            ann_ym = f"{ann_y:04d}-{ann_m:02d}"
+            if ann_ym in ocmap:
+                ov, cv = ocmap[ann_ym]
+                approx_10th = round(0.67 * ov + 0.33 * cv, 2)
+                cp_rows.append((sid, ym_k, approx_10th, f"{ann_ym}-10"))
+            elif ym_k in ocmap:
+                cp_rows.append((sid, ym_k, round(ocmap[ym_k][1], 2), f"{ym_k}-28"))
+
     if len(val_rows) >= 2000:
         conn.execute("DELETE FROM annual_valuation_history")
         conn.executemany(
             "INSERT OR REPLACE INTO annual_valuation_history (stock_id, year, eps, high_price, low_price, is_ytd) VALUES (?, ?, ?, ?, ?, ?)",
             val_rows,
+        )
+    if len(cp_rows) >= 2000:
+        conn.execute("DELETE FROM checkpoint_prices")
+        conn.executemany(
+            "INSERT OR REPLACE INTO checkpoint_prices (stock_id, ym, close_price, ref_date) VALUES (?, ?, ?, ?)",
+            cp_rows,
         )
 
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -910,6 +951,7 @@ def main():
             ("monthly_revenues", now_iso, len(rev_rows), f"MOPS t21sc03 {ym_start}..{ym_end}"),
             ("quarterly_financials", now_iso, len(q_rows), f"MOPS ajax_t163sb04/sb05 + mopsfin {start_yq}..{lat_yr}Q{lat_q}"),
             ("annual_valuation_history", now_iso, len(val_rows), f"{val_start_yr}..{curr_cal_yr - 1} annual EPS & H/L + {curr_cal_yr} YTD"),
+            ("checkpoint_prices", now_iso, len(cp_rows), f"Monthly announcement prices {ym_start}..{ym_end}"),
         ],
     )
     conn.commit()

@@ -291,6 +291,7 @@ def api_market(
     industry: str = Query(""),
     min_score: Optional[float] = Query(None),
     min_upside: Optional[float] = Query(None),
+    max_upside: Optional[float] = Query(None),
     investable_only: bool = Query(False),
     strict_only: bool = Query(False),
     sweet_spot_only: bool = Query(False),
@@ -323,6 +324,10 @@ def api_market(
         if min_upside is not None:
             up_v = (s.get("valuation") or {}).get("upside_pct")
             if up_v is None or up_v < min_upside:
+                continue
+        if max_upside is not None:
+            up_v = (s.get("valuation") or {}).get("upside_pct")
+            if up_v is None or up_v > max_upside:
                 continue
         if exclude_construction and s.get("is_construction"):
             continue

@@ -246,6 +246,8 @@
     const minScore = minScoreRaw === null || minScoreRaw === "" ? null : parseFloat(minScoreRaw);
     const minUpsideRaw = p.get("min_upside");
     const minUpside = minUpsideRaw === null || minUpsideRaw === "" ? null : parseFloat(minUpsideRaw);
+    const maxUpsideRaw = p.get("max_upside");
+    const maxUpside = maxUpsideRaw === null || maxUpsideRaw === "" ? null : parseFloat(maxUpsideRaw);
     const f = {
       investable_only: truthy(p.get("investable_only")),
       strict_only: truthy(p.get("strict_only")),
@@ -271,6 +273,10 @@
       if (minUpside !== null && !Number.isNaN(minUpside)) {
         const upV = (s.valuation || {}).upside_pct;
         if (upV === null || upV === undefined || upV < minUpside) continue;
+      }
+      if (maxUpside !== null && !Number.isNaN(maxUpside)) {
+        const upV = (s.valuation || {}).upside_pct;
+        if (upV === null || upV === undefined || upV > maxUpside) continue;
       }
       if (f.exclude_construction && s.is_construction) continue;
       if (f.exclude_ky && s.is_ky) continue;

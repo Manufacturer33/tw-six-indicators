@@ -154,11 +154,26 @@ def test_scored_market_payload_integrity() -> None:
     actual_sweet = sum(1 for s in payload["stocks"] if (s.get("valuation") or {}).get("sweet_spot"))
     assert sm["sweet_spot_count"] == actual_sweet and actual_sweet > 0
 
-    # 2330 TSMC
+    # 2330 TSMC + 12-period val_history consistency
     tsmc = by_id["2330"]
     tv = tsmc["valuation"]
     assert tv["available"] is True and tv["confidence"] == "HIGH"
     assert tv["curr_horizon"]["est_eps"] > 80 and tv["pe_high_5y"] > tv["pe_low_5y"]
+    vh = tv.get("val_history") or []
+    assert len(vh) == 12, f"Expected 12 val_history checkpoints, got {len(vh)}"
+    assert vh[-1]["eps"] == tv["curr_horizon"]["est_eps"]
+    assert vh[-1]["tl"] == tv["target_low"] and vh[-1]["th"] == tv["target_high"]
+    assert vh[-1]["px"] == tsmc["close_price"]
+
+    # Ensure zero 9.99x sentinel artifacts when price <= target_low
+    below_low_rr = [
+        s["stock_id"]
+        for s in payload["stocks"]
+        if (s.get("valuation") or {}).get("downside_pct") is not None
+        and s["valuation"]["downside_pct"] >= 0
+        and s["valuation"].get("reward_risk") == 9.99
+    ]
+    assert below_low_rr == [], f"Found 9.99x sentinel on below-low stocks: {below_low_rr[:5]}"
 
     # Non-NT$10 par stocks (5536 NT$5 par, 6415 NT$2.5 par)
     for sid, expected_par in [("5536", 5.0), ("6415", 2.5)]:
@@ -171,6 +186,7 @@ def test_scored_market_payload_integrity() -> None:
     jv = jx["valuation"]
     assert jv["confidence"] == "NA" and jv["zone"] == "NA"
     assert jv["target_low"] is None and jv["target_high"] is None
+    assert len(jv.get("val_history") or []) == 12
 
     # Construction stocks never enter sweet_spot
     const_sweet = [
@@ -185,4 +201,4 @@ if __name__ == "__main__":
     test_pdf_p13_pe_outlier_trimming()
     test_pdf_p11_three_part_splicing_and_fulfillment()
     test_scored_market_payload_integrity()
-    print("Valuation Engine Verification: ALL TESTS PASSED (PDF p.11/p.13 math, par-value scaling, guardrails)")
+    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, par-value scaling, 12-period val_history, guardrails)")

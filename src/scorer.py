@@ -863,13 +863,16 @@ def evaluate_valuation(
     avg_score: Optional[float],
     investable: bool,
     aux_warnings: List[Dict[str, str]],
+    history_snaps: Optional[List[dict]] = None,
+    cp_prices: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
     Programmatic valuation engine combining:
-      1. Jiangxing (4528) step-by-step Conservative Forward EPS Splicing (known Qs + known months + est months)
+      1. Step-by-step Conservative Forward EPS Splicing (known Qs + known months + est months)
       2. 5-Year & 3-Year Trimmed Historical P/E High/Low Band, Reward/Risk, and High(-5%)/Low(+10%) Fulfillment
       3. Monthly Revenue & Quarterly Margin Beat / In-Line / Miss Expectation Tracking
       4. 10-Year Backtest Validated Confidence Prerequisites (Margin stability, 8Q FCF>0, Non-Construction, No Dilution)
+      5. Rolling 12-Checkpoint Historical Fair-Value Band & Price Trajectory (zero look-ahead)
     Does NOT alter the base 6-indicator score or its 3 gates.
     """
     px = comp.get("close_price")
@@ -878,8 +881,8 @@ def evaluate_valuation(
     latest_yq = curr_snap.get("yq") or ""
     rev_p6 = curr_snap.get("rev_periods_6") or []
 
-    # 1. Historical 5Y annual table & YTD High/Low
-    hist_years = []
+    # 1. Historical annual table (up to 6 completed years for rolling lookback; display latest 5) & YTD High/Low
+    all_hist_years = []
     ytd_high = None
     ytd_low = None
     ytd_year = None
@@ -917,7 +920,7 @@ def evaluate_valuation(
                 excl_note = "微利極端PE"
             else:
                 excl_note = "極端異常"
-        hist_years.append({
+        all_hist_years.append({
             "year": yr_v,
             "eps": round(eps_v, 2) if eps_v is not None else None,
             "high_price": round(hi_v, 2) if hi_v is not None else None,
@@ -930,8 +933,8 @@ def evaluate_valuation(
             "trimmed_low": False,
         })
 
-    # Keep most recent 5 completed years
-    hist_years = hist_years[-5:]
+    # Keep most recent 5 completed years for current valuation table
+    hist_years = [dict(r) for r in all_hist_years[-5:]]
     valid_5y = [r for r in hist_years if r["valid"]]
     pe_low_5y, pe_high_5y, trim_lo_5y, trim_hi_5y = _compute_trimmed_pe_band(valid_5y, trim_outliers=True)
     for r in hist_years:
@@ -1189,7 +1192,7 @@ def evaluate_valuation(
         if upside_pct > 0 and risk_abs >= 1.0:
             reward_risk = round(upside_pct / risk_abs, 2)
         elif upside_pct > 0 and risk_abs < 1.0:
-            reward_risk = 9.99
+            reward_risk = None
         else:
             reward_risk = 0.0
         favorable_rr = bool(upside_pct > risk_abs)
@@ -1219,6 +1222,158 @@ def evaluate_valuation(
         and band_pos_pct is not None
         and band_pos_pct <= 67.0
     )
+    trough_pe_warning = bool(upside_pct is not None and upside_pct >= 100.0)
+
+    # 7. Rolling 12-Checkpoint Historical Fair-Value Band & Price Trajectory (Zero Look-Ahead)
+    val_history: List[Dict[str, Any]] = []
+    if history_snaps:
+        cp_px_lookup = cp_prices or {}
+        n_hs = len(history_snaps)
+        for i_cp, h_item in enumerate(history_snaps):
+            c_lbl = h_item["label"]
+            c_ym = h_item["ym"]
+            c_yq = h_item["yq"]
+            if i_cp == n_hs - 1:
+                tm_curr = round(0.5 * (target_low + target_high), 2) if (target_low is not None and target_high is not None) else None
+                val_history.append({
+                    "label": c_lbl,
+                    "ym": c_ym,
+                    "yq": c_yq,
+                    "yr": curr_yr,
+                    "eps": est_eps_curr,
+                    "revyoy": est_rev_yoy_pct,
+                    "nm": est_net_margin_pct,
+                    "pel": pe_low_5y,
+                    "peh": pe_high_5y,
+                    "tl": target_low,
+                    "tm": tm_curr,
+                    "th": target_high,
+                    "px": px,
+                    "fpe": forward_pe,
+                    "pos": band_pos_pct,
+                    "zone": zone,
+                })
+                continue
+
+            c_snap = h_item.get("_full") or {}
+            rev_p6_cp = c_snap.get("rev_periods_6") or []
+            q_sub_cp = [q for q in qs if q["yq"] <= c_yq]
+            max_comp_yr = int(c_yq[:4]) if c_yq.endswith("Q4") else (int(c_yq[:4]) - 1)
+            cp_hist_5y = [r for r in all_hist_years if r["year"] <= max_comp_yr][-5:]
+            cp_pel, cp_peh, _, _ = _compute_trimmed_pe_band([r for r in cp_hist_5y if r["valid"]], trim_outliers=True)
+            px_cp = cp_px_lookup.get(c_ym)
+
+            if len(q_sub_cp) < 4 or len(rev_p6_cp) < 6 or not c_ym or not c_yq:
+                val_history.append({
+                    "label": c_lbl, "ym": c_ym, "yq": c_yq, "yr": int(c_ym[:4]) if c_ym else None,
+                    "eps": None, "revyoy": None, "nm": None, "pel": cp_pel, "peh": cp_peh,
+                    "tl": None, "tm": None, "th": None, "px": px_cp, "fpe": None, "pos": None, "zone": "NA",
+                })
+                continue
+
+            q4_cp = q_sub_cp[-4:]
+            nms_cp: List[float] = []
+            sh_samps_cp: List[Tuple[float, Optional[float]]] = []
+            bad_cp = False
+            for q in q4_cp:
+                rq_c, nq_c, eq_c, cq_c = q.get("revenue"), q.get("net_income"), q.get("eps"), q.get("common_stock")
+                if not rq_c or rq_c <= 0 or nq_c is None:
+                    bad_cp = True
+                    break
+                nms_cp.append(nq_c / rq_c * 100.0)
+                if eq_c is not None and abs(eq_c) >= 0.05 and (nq_c / eq_c) > 0:
+                    sh_samps_cp.append((nq_c / eq_c, cq_c))
+            if bad_cp:
+                val_history.append({
+                    "label": c_lbl, "ym": c_ym, "yq": c_yq, "yr": int(c_ym[:4]),
+                    "eps": None, "revyoy": None, "nm": None, "pel": cp_pel, "peh": cp_peh,
+                    "tl": None, "tm": None, "th": None, "px": px_cp, "fpe": None, "pos": None, "zone": "NA",
+                })
+                continue
+
+            cap_cp = q4_cp[-1].get("common_stock")
+            if not sh_samps_cp:
+                sh_cp_k = (cap_cp / 10.0) if (cap_cp and cap_cp > 0) else effective_shares_k
+            else:
+                adj_cp = [
+                    (sh_k * (cap_cp / c_ref)) if (cap_cp and c_ref and c_ref > 0) else sh_k
+                    for sh_k, c_ref in sh_samps_cp
+                ]
+                sh_cp_k = float(statistics.median(adj_cp))
+
+            # Normalize big par/stock splits (>=1.65x) within last 12M to today's share basis
+            if effective_shares_k > 0 and sh_cp_k > 0 and (
+                (effective_shares_k / sh_cp_k) >= 1.65 or (effective_shares_k / sh_cp_k) <= 0.60
+            ):
+                sh_use_k = effective_shares_k
+            else:
+                sh_use_k = sh_cp_k
+
+            nm_cp = round(sum(nms_cp) / 4.0, 2)
+            avg6_cp = round(sum(p["yoy"] for p in rev_p6_cp) / len(rev_p6_cp), 2)
+            lat_cp = round(rev_p6_cp[-1]["yoy"], 2)
+            yoy_cp = round(max(-60.0, min(120.0, min(avg6_cp, lat_cp))), 2)
+
+            yr_cp = int(c_ym[:4])
+            q_by_yq_cp = {q["yq"]: q for q in q_sub_cp}
+            k_ni_cp = 0.0
+            k_unrep_cp = 0.0
+            rem_base_cp = 0.0
+            for qn in (1, 2, 3, 4):
+                yq_s = f"{yr_cp}Q{qn}"
+                if yq_s <= c_yq and yq_s in q_by_yq_cp and q_by_yq_cp[yq_s].get("net_income") is not None:
+                    k_ni_cp += q_by_yq_cp[yq_s]["net_income"]
+                else:
+                    for m_i in (3 * qn - 2, 3 * qn - 1, 3 * qn):
+                        ym_s = f"{yr_cp:04d}-{m_i:02d}"
+                        if ym_s <= c_ym and ym_s in revs and revs[ym_s].get("rev_curr") is not None:
+                            k_unrep_cp += revs[ym_s]["rev_curr"]
+                        else:
+                            bm = (revs.get(f"{yr_cp - 1:04d}-{m_i:02d}") or {}).get("rev_curr")
+                            if bm is None:
+                                bm = sum((q.get("revenue") or 0.0) for q in q4_cp) / 12.0
+                            rem_base_cp += bm
+
+            tot_ni_cp_k = k_ni_cp + (k_unrep_cp + rem_base_cp * (1.0 + yoy_cp / 100.0)) * (nm_cp / 100.0)
+            eps_cp = round(tot_ni_cp_k / sh_use_k, 2) if sh_use_k > 0 else None
+            fpe_cp = round(px_cp / eps_cp, 1) if (px_cp and px_cp > 0 and eps_cp and eps_cp > 0) else None
+            tl_cp = tm_cp = th_cp = pos_cp = None
+            zone_cp = "NA"
+            if eps_cp and eps_cp > 0 and cp_pel and cp_peh and cp_peh > cp_pel:
+                tl_cp = round(cp_pel * eps_cp, 2)
+                th_cp = round(cp_peh * eps_cp, 2)
+                tm_cp = round(0.5 * (tl_cp + th_cp), 2)
+                if px_cp and px_cp > 0 and th_cp > tl_cp + 0.01:
+                    pos_cp = round((px_cp - tl_cp) / (th_cp - tl_cp) * 100.0, 1)
+                    if pos_cp <= 33.0:
+                        zone_cp = "CHEAP"
+                    elif pos_cp <= 50.0:
+                        zone_cp = "FAIR_LOW"
+                    elif pos_cp <= 67.0:
+                        zone_cp = "FAIR_MID"
+                    elif pos_cp <= 100.0:
+                        zone_cp = "NEAR_HIGH"
+                    else:
+                        zone_cp = "RERATING_OR_HOT"
+
+            val_history.append({
+                "label": c_lbl,
+                "ym": c_ym,
+                "yq": c_yq,
+                "yr": yr_cp,
+                "eps": eps_cp,
+                "revyoy": yoy_cp,
+                "nm": nm_cp,
+                "pel": cp_pel,
+                "peh": cp_peh,
+                "tl": tl_cp,
+                "tm": tm_cp,
+                "th": th_cp,
+                "px": px_cp,
+                "fpe": fpe_cp,
+                "pos": pos_cp,
+                "zone": zone_cp,
+            })
 
     return {
         "available": True,
@@ -1226,6 +1381,7 @@ def evaluate_valuation(
         "confidence_label": confidence_label,
         "prereqs": prereqs,
         "sweet_spot": sweet_spot,
+        "trough_pe_warning": trough_pe_warning,
         "implied_par": implied_par,
         "capital_yi": capital_yi,
         "effective_shares_k": round(effective_shares_k, 1),
@@ -1287,6 +1443,7 @@ def evaluate_valuation(
         "zone": zone,
         "zone_label": zone_label,
         "hist_years": hist_years,
+        "val_history": val_history,
     }
 
 
@@ -1310,6 +1467,14 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
         if has_val_tbl
         else []
     )
+    has_cp_tbl = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='checkpoint_prices'"
+    ).fetchone()
+    all_cp_prices = (
+        conn.execute("SELECT stock_id, ym, close_price FROM checkpoint_prices").fetchall()
+        if has_cp_tbl
+        else []
+    )
     meta_rows = {r["source_key"]: dict(r) for r in conn.execute("SELECT * FROM fetch_meta").fetchall()}
     conn.close()
 
@@ -1317,6 +1482,11 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
     for ar in all_annual_vals:
         ad = dict(ar)
         annual_val_map.setdefault(ad["stock_id"], []).append(ad)
+
+    cp_price_map: Dict[str, Dict[str, float]] = {}
+    for cr in all_cp_prices:
+        if cr["close_price"] is not None:
+            cp_price_map.setdefault(cr["stock_id"], {})[cr["ym"]] = float(cr["close_price"])
 
     rev_map: Dict[str, Dict[str, dict]] = {}
     latest_ym_global = ""
@@ -1367,7 +1537,7 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
             })
             continue
 
-        # Evaluate across the 6 rolling checkpoints
+        # Evaluate across the 12 rolling checkpoints
         history = []
         for lbl, c_ym, c_yq in checkpoints:
             snap = evaluate_snapshot(sid, comp["industry"], revs, qs, c_ym, c_yq, exempt_codes, cfg)
@@ -1426,6 +1596,8 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
             avg_score=curr_score,
             investable=investable,
             aux_warnings=aux_warnings,
+            history_snaps=history,
+            cp_prices=cp_price_map.get(sid, {}),
         )
 
         # Clean history (drop _full)
