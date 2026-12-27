@@ -50,6 +50,10 @@
       page: 1,
       page_size: 50,
     },
+    glossary: {
+      q: "",
+      cat: "all",
+    },
     acIndex: -1,
     acResults: [],
   };
@@ -2518,6 +2522,441 @@
     });
   }
 
+  // ==================== TAB 4: Interactive Glossary ====================
+  const GLOSSARY_ZONES_ROWS = [
+    {
+      pill: `<span class="val-zone-pill zone-EXTREME_LOW">遠低於L -38.9%</span>`,
+      cond: "距低點 L < -20%",
+      name: "低基期 PE 失真警戒區（Z0）",
+      desc: "看起來超便宜，但往往是景氣谷底微利年拉高了歷史 PE。動態回測顯示 Next-Q 超額報酬為負（IS -1.24%／OOS -1.19%），建議切看近 3 年 PE 或手動微調複核。",
+      kw: "橘黃 遠低於L EXTREME_LOW Z0 低基期 失真 -20% 陷阱 -49%",
+    },
+    {
+      pill: `<span class="val-zone-pill zone-BELOW_L">低於L -15.6%</span>`,
+      cond: "-20% ≦ 距低點 L < 0%",
+      name: "抗跌折價區（Z1）",
+      desc: "股價略低於合理低點 L 但未失真。歷史回測下檔回撤最小（Next-Q MAE -3.7%、PF 2.29）。",
+      kw: "淺藍 低於L BELOW_L Z1 抗跌 折價 甜蜜點",
+    },
+    {
+      pill: `<span class="val-zone-pill zone-L_TO_MID">L～中線 +7.5%</span>`,
+      cond: "L ≦ 現價 ≦ M",
+      name: "核心修復區（Z2）",
+      desc: "位於合理區間下半部（中線 M 以下）。歷史回測風險報酬最均衡（Next-Q 均值 +4.29%、PF 2.17）。",
+      kw: "翠綠 L～中線 L_TO_MID Z2 核心修復 甜蜜點",
+    },
+    {
+      pill: `<span class="val-zone-pill zone-MID_TO_H">中線～H -16.3%</span>`,
+      cond: "M < 現價 ≦ H",
+      name: "穩健趨勢區（Z3）",
+      desc: "已站上中線 M 但尚未超過高點 H。適合「已持有且基本面仍合格者續抱」，但空手新進場的安全邊際較薄。",
+      kw: "灰藍 中線～H MID_TO_H Z3 穩健趨勢 續抱",
+    },
+    {
+      pill: `<span class="val-zone-pill zone-RERATING_OR_HOT">超預期(&gt;H) +12.7%</span> <span class="val-zone-pill zone-RERATING_OR_HOT">超過H +12.7%</span>`,
+      cond: "現價 > H",
+      name: "超出歷史高點區（Z4）",
+      desc: "若基本面合格且月營收或季淨利率為 BEAT，顯示「超預期(>H)」；否則顯示「超過H」（無驚喜追高風險區，Next-Q αEW -0.51%，機械持有 OOS MDD -59.04%）。",
+      kw: "粉紅 超過H 超預期 RERATING_OR_HOT Z4 追高 陷阱 -59%",
+    },
+  ];
+
+  const GLOSSARY_SECTIONS = [
+    {
+      id: "zones",
+      title: "五種現價位置膠囊、估價把握度與 ★ 雙軸甜蜜點",
+      sub: "直接比較「現價 vs 合理低點 L / 中線 M / 高點 H」的統一尺規（已停用易受區間寬度干擾的舊版位階百分比）。",
+      hasZoneTable: true,
+      items: [
+        {
+          title: "★ 雙軸甜蜜點（Z1+Z2）",
+          preview: `<span class="tag tag-pass">★ 雙軸甜蜜點</span>`,
+          highlight: true,
+          def: "「雙軸」＝基本面品質 × 估價安全邊際。必須同時通過 4 條件：① 通過六大指標三道門檻（≧ 3.00、無 C、未退步 ≧ 0.30）；② 估價把握度為高把握度（HIGH）；③ 距低點 L ≧ -20%（排除橘黃失真區）；④ 現價 ≦ 中線 M（落在淺藍「低於L」或翠綠「L～中線」）。",
+          note: "實例（2330 台積電，收盤 2,120 元）：切「2026E 全年預估」時落在中線～H（高於 M +9.7%），未入列；切「2027E 明年展望」時 EPS 上升使區間上移，落在 L～中線（距 L +7.5%、距 M -25.9%），入列 ★ 2027E 雙軸甜蜜點。",
+          kw: "雙軸甜蜜點 sweet spot Z1 Z2 進場 2330 台積電 條件",
+        },
+        {
+          title: "估價把握度（HIGH / MEDIUM / LOW / NA）",
+          preview: `<span class="val-conf-badge val-conf-HIGH">高把握度</span><span class="val-conf-badge val-conf-MEDIUM">中把握度</span><span class="val-conf-badge val-conf-LOW">低把握度</span><span class="val-conf-badge val-conf-NA">不適用</span>`,
+          def: "衡量一檔股票「適不適合用歷史本益比估價」的四項前提檢查：格局 ≧ 3.0 無 C、淨利率穩定且低業外、近 8 季自由現金流合計 > 0 且無股本稀釋／無形暴增、非營建業（且預估 EPS > 0）。只有「高把握度」才能進入雙軸甜蜜點。",
+          note: "預估 EPS ≦ 0（虧損股）一律標為「不適用（NA）」，避免誤落假便宜陷阱；營建業固定為「低把握度（LOW）」。",
+          kw: "把握度 confidence HIGH MEDIUM LOW NA 四項前提 營建 虧損",
+        },
+      ],
+    },
+    {
+      id: "six",
+      title: "財務六大指標、三道門檻與輔助排雷（基本面體質）",
+      sub: "依黃國華《格局：財務六大指標》全書規則計算，滿分 4.00 分。",
+      items: [
+        {
+          title: "五級等第與綜合平均分數（0～4 分）",
+          preview: `<span class="grade-badge grade-AA">AA</span><span class="grade-badge grade-A">A</span><span class="grade-badge grade-BB">BB</span><span class="grade-badge grade-B">B</span><span class="grade-badge grade-C">C</span>`,
+          def: "AA＝4 分（明顯優異）、A＝3 分（良好達高標）、BB＝2 分（持平普通）、B＝1 分（偏弱轉差）、C＝0 分（嚴重惡化地雷，觸發門檻 2 一票否決）。最後取 6 項（免評存貨者取 5 項）平均。",
+          kw: "等第 AA A BB B C 分數 平均 總分 滿分",
+        },
+        {
+          title: "營收成長性（年增率）",
+          def: "觀察近 6 期月營收 YoY 是否穩定成長。",
+          note: "防呆：每年 1、2 月因春節工作天數不同，強制合併為單一觀測期（01-02）；2 月上旬僅公布 1 月營收時暫停更新並維持 12 月評等。",
+          kw: "營收 年增率 YoY 1-2月 合併 春節 6期",
+        },
+        {
+          title: "營業利益率 & 稅後淨利年增率",
+          def: "「營益率」看近 4 季單季本業每賺 100 元營收留下多少營業利益；「稅後淨利年增率」看近 4 季歸屬母公司稅後淨利年增幅度。",
+          note: "虧損減少防呆：若本季實際淨利 ≦ 0，即使虧損比去年縮小，也強制記為負值，杜絕假性正成長。",
+          kw: "營益率 營業利益率 淨利 稅後淨利 年增率 虧損防呆 4季",
+        },
+        {
+          title: "累積 EPS & 自由現金流量（FCF）",
+          def: "「累積 EPS」看近 4 季合計每股盈餘（元）；「自由現金流量 FCF」看近 6 季單季：營業現金流 + 投資現金流（投資支出為負值），確認賺進的獲利是否真變成現金留在公司。",
+          kw: "EPS 每股盈餘 FCF 自由現金流 現金流 6季 4季",
+        },
+        {
+          title: "存貨周轉率 &「5 項平均（免評存貨）」",
+          preview: `<span class="tag">5項</span>`,
+          def: "存貨周轉率看近 4 季單季存貨賣出與補貨的速度（次）。若符合低／零存貨條件（原書 p.107 清單、存貨 ≦ 0、存貨／單季營收 < 4% 或存貨／近四季年營收 < 1%），標記為「不評分」，改算其餘 5 大指標平均。",
+          kw: "存貨 存貨周轉率 免評 5項 5項平均 低存貨 2404 漢唐",
+        },
+        {
+          title: "三道「值得投資」門檻 & 嚴格 ≧ 3.2",
+          preview: `<span class="tag tag-pass">合格</span><span class="tag">含0</span><span class="tag">驟降</span>`,
+          def: "合格（值得投資）需同時滿足：① 平均總分 ≧ 3.00；② 無任一單項 C（0 分，否則標「含0」）；③ 未較上期退步 ≧ 0.30 分（否則標「驟降」）。「嚴格 ≧ 3.2」則是進一步把總分門檻拉高至 3.20。",
+          note: "「較上期營收」比對前一個月營收評估期；「較上季財報」比對前一季財報基準。「2.8–3.2 臨界複核區」提醒該股靠近 3.0 邊界。",
+          kw: "值得投資 嚴格 三道門檻 含0 驟降 退步 臨界複核區 較上期 較上季",
+        },
+        {
+          title: "特殊身分標籤（金融免評 / 營建 / KY 股）",
+          preview: `<span class="tag">金融免評</span><span class="tag tag-const">營建業</span><span class="tag tag-ky">KY 股</span>`,
+          def: "金融保險業財報結構特殊，依原書 Ch.04 排除評分。營建業（完工交屋一次性認列，估價把握度固定 LOW）與 KY 股（海外註冊回台上市櫃）均保留評分，並在全市場探索提供一鍵排除開關。",
+          kw: "金融 金融免評 營建 營建業 KY 排除",
+        },
+        {
+          title: "Ch.22–23 四項輔助排雷警示（只提醒不扣分）",
+          preview: `<span class="tag tag-warn">⚠ 輔助警示</span>`,
+          def: "① 股本膨脹（較去年同期 > 5%，留意現增／CB 稀釋）；② 業外占比高（近 4 季業外占稅前 > 40% 或本業虧損靠業外撐）；③ 無形／商譽暴增（經 MOPS ajax_t164sb03 明細查核，排除定存／債券後仍異常暴增）；④ 重資產盈餘含金量低（廠房設備 > 股本且營業現金流 < 淨利 70%）。",
+          kw: "輔助排雷 股本膨脹 稀釋 業外 無形 商譽 含金量 折舊 Ch22 Ch23",
+        },
+        {
+          title: "產業平均（Ch.27）& 同業基準對照",
+          def: "彙總每個產業所有已計分個股的六大指標均值與合格率，判斷族群景氣階段；個股頁橫條圖中「灰條」為產業均值、「深藍圓點」為該個股分數。",
+          kw: "產業平均 同業 基準 Ch27 族群",
+        },
+      ],
+    },
+    {
+      id: "val",
+      title: "預估 EPS、雙年度切換與歷史本益比區間（估價系統）",
+      sub: "結合保守三段拼圖預估全年獲利與近 5 年（或近 3 年）去極端歷史本益比區間。",
+      items: [
+        {
+          title: "當年度預估（三段拼圖）vs 明年度展望",
+          def: "「當年度預估」由三段組成：① 已公布季報實際淨利；② 已公布月營收 × 近四季均淨利率；③ 剩餘未知月 × 去年同期營收 × (1 + 保守營收 YoY) × 淨利率。「明年度展望」則以當年度推估全年營收再外推（年增率限幅 -35%～+50%）。",
+          kw: "當年度預估 明年度展望 三段拼圖 2026E 2027E 2028E 預估EPS",
+        },
+        {
+          title: "自動換年時機（每年 3/11，非 1/1）與切換建議",
+          def: "因 1–2 月營收合併於 3/10 截止公告，系統於每年 3/11 自動從 2026E/2027E 滾動為 2027E/2028E。3/31 年報出爐前，尚無全年 EPS 的年度不會擠入歷史 5 年 PE 表。",
+          note: "動態回測建議：4～11 月用「當年度預估」最穩健；12 月～隔年 3 月初換年前（OOS 年化 +23.55%、MAR 0.87）可切換參考「明年度展望」。Q1/Q2 過早套用明年會放大回撤約 4 個百分點。",
+          kw: "換年 滾動 3/11 1/1 2027 2028 切換 季節性",
+        },
+        {
+          title: "保守營收年增率 & 月均營收合理性驗算",
+          def: "保守營收 YoY 取「近 6 期營收 YoY 平均」與「最新一期 YoY」的較低者（限幅 -60%～+120%）。「月均合理性驗算」檢查推估剩餘月均營收是否高過最新月營收 8% 以上（未超過標「穩健」，否則「偏積極」）。",
+          kw: "保守營收 年增率 穩健 偏積極 runrate 月均",
+        },
+        {
+          title: "業績預期差追蹤（BEAT / INLINE / MISS）",
+          def: "月營收最新一期 YoY 高於近六期均 +3.0% 且為正記為「超乎預期（BEAT）」；季報單季淨利率高於前三季均 +0.8% 且為正亦為 BEAT。明顯轉弱或轉負記為「不如預期（MISS）」。",
+          note: "決定股價超過高點 H 時顯示「超預期(>H)」還是「超過H（無驚喜追高風險）」。",
+          kw: "BEAT INLINE MISS 超乎預期 符合預期 不如預期 預期差",
+        },
+        {
+          title: "近 5 年 PE / 近 3 年 PE & 自動剔除極端年度",
+          def: "取近 5 個（或 3 個）完整年度，扣除虧損、微利（EPS < 0.20 元）與偏離中位數過大的極端異常年度，分別平均歷年最低 PE 與最高 PE。",
+          note: "掛牌或有完整財報未滿 4 年的新股（如 6863，僅 2023–2025 共 3 個完整年度），5 年與 3 年樣本完全相同，切換後合理股價不變屬於正常現象。",
+          kw: "近5年 近3年 PE 本益比 剔除 極端異常 6863 沒變 相同",
+        },
+        {
+          title: "合理低點 L / 中線 M / 高點 H 與距離百分比",
+          def: "L＝歷史最低 PE 平均 × 預估 EPS；H＝歷史最高 PE 平均 × 預估 EPS；M＝(L+H)/2。全站統一顯示「距低點 L (%) ＝ 現價 ÷ L − 1」、「距中線 M (%)」、「距高點 H (%)」。",
+          kw: "L M H 合理低點 中線 合理高點 距低點L 距高點H 距離",
+        },
+        {
+          title: "潛在報酬 vs 下檔風險 / 報酬風險比（R/R）",
+          def: "潛在報酬＝(H ÷ 現價 − 1)；下檔風險＝(L ÷ 現價 − 1)；報酬風險比＝潛在報酬 ÷ |下檔風險|。若現價已超過 H 則為 0.00x；低於 L 則顯示「無下檔（現價低於 L）」。",
+          kw: "潛在報酬 下檔風險 報酬風險比 R/R",
+        },
+        {
+          title: "高檔交待 / 低檔交待 & YTD 盤中區間",
+          def: "高檔交待價＝H ÷ 1.05（達標記「Y 已交待」）；低檔交待價＝L × 1.10（跌破記「Y 已測過」）。YTD 為該年度迄今實際盤中最低／最高價。",
+          kw: "高檔交待 低檔交待 YTD 盤中 1.05 1.10",
+        },
+        {
+          title: "TTM 本益比 vs 預估 PE（Forward PE）",
+          def: "TTM（近四季）本益比看過去已實現獲利；預估 PE＝現價 ÷ 預估全年 EPS，看未來年度獲利。",
+          kw: "TTM 近四季 本益比 預估PE Forward PE",
+        },
+        {
+          title: "面額校正、主觀微調試算 & 歷次軌跡圖",
+          def: "非 10 元面額股票（如 5536 面額 5 元、6415 面額 2.5 元）會自動反推有效股數校正。估價卡可手動調整營收 YoY、淨利率、稀釋或 PE 即時試算；下方軌跡圖以「零前視」還原近 12 期合理區間與當時股價。",
+          kw: "面額校正 主觀微調 稀釋 軌跡圖 零前視 5536 6415",
+        },
+      ],
+    },
+    {
+      id: "bt",
+      title: "回測實證須知裡的統計名詞（白話翻譯）",
+      sub: "動態對齊 2018–2026 月營收與季報公告時點，扣除台股來回交易稅費 0.671% 後的真實指標。",
+      hasHonestNote: true,
+      items: [
+        {
+          title: "CAGR（年化複合成長率）",
+          def: "平均每年複利賺幾 %（已扣除買進 0.1855%、賣出 0.4855% 來回稅費）。",
+          kw: "CAGR 年化 複合 報酬 稅費",
+        },
+        {
+          title: "MDD（最大回撤）",
+          def: "歷史上從最高點跌到最低谷的最大跌幅。網站提到的「-49%～-59%」，是指機械持有兩個陷阱區：遠低於L（-48.72%）與超過H無驚喜（-59.04%）曾遭遇的最大回撤。",
+          kw: "MDD 最大回撤 -49% -59% 49% 59% 回撤 陷阱",
+        },
+        {
+          title: "MAE（最大不利偏移）",
+          def: "單筆交易進場後到出場前，帳上最深曾暫時套牢幾 %。例如 Z1「低於L」Next-Q MAE 中位數僅 -3.7%。",
+          kw: "MAE 最大不利偏移 套牢 下檔",
+        },
+        {
+          title: "MAR（報酬風險比指標）",
+          def: "公式為 CAGR ÷ |MDD|，代表每承受 1% 的歷史最大回撤，能換回多少 % 的年化報酬（越高越好）。",
+          kw: "MAR 報酬風險比 CAGR MDD",
+        },
+        {
+          title: "PF（賺賠比 / Profit Factor）",
+          def: "期間內「總獲利 ÷ 總虧損」。PF > 2.0 代表整體賺的錢是虧的錢的兩倍以上，比單看勝率更能反映策略好壞。",
+          kw: "PF 賺賠比 Profit Factor 勝率",
+        },
+        {
+          title: "αEW（相對等權重市場超額報酬）",
+          def: "比「全市場非金融股票等權重平均漲跌」多賺或少賺多少 %，用來排除大盤牛熊環境干擾。",
+          kw: "αEW aEW 超額報酬 等權重",
+        },
+        {
+          title: "IS / OOS（樣本內 / 樣本外）",
+          def: "IS（2018–2020）用來觀察規則；OOS（2021–2026）是完全沒參與調參的未來驗證期，評估有效性以 OOS 為主。",
+          kw: "IS OOS 樣本內 樣本外",
+        },
+        {
+          title: "Next-Q（下次季報視窗）",
+          def: "在當下觀察點進場，持有到下一次季報正式換股（4/6/9/12 月）這段期間的報酬表現。",
+          kw: "Next-Q 下次季報 換股",
+        },
+        {
+          title: "Z1+Z2 動態緩衝續抱（M3Q）",
+          def: "只有 Z1+Z2（低於中線且未失真）作為「新進場」條件；已持有的股票只要基本面仍合格就可續抱（不必卡在便宜區），每季調整一次。OOS 淨年化 +21.42%（MAR 0.80），大幅勝過漲離便宜區即賣飛（+11.16%）。",
+          kw: "M3Q 動態續抱 緩衝 賣飛 季換倉",
+        },
+      ],
+    },
+    {
+      id: "guide",
+      title: "新手 3 步驟操作指南",
+      sub: "建議依「篩選 → 比較 → 複核」的順序使用本網站。",
+      isGuide: true,
+    },
+  ];
+
+  function renderGlossary() {
+    const content = document.getElementById("gl-content");
+    const countLbl = document.getElementById("gl-count-label");
+    const clearBtn = document.getElementById("gl-clear-btn");
+    if (!content) return;
+
+    const q = (state.glossary.q || "").trim().toLowerCase();
+    const cat = state.glossary.cat || "all";
+    if (clearBtn) clearBtn.classList.toggle("hidden", !q);
+
+    let totalMatches = 0;
+    const htmlParts = [];
+
+    for (const sec of GLOSSARY_SECTIONS) {
+      if (cat !== "all" && sec.id !== cat) continue;
+
+      if (sec.isGuide) {
+        const guideKw = "新手 步驟 全市場探索 多檔pk 個股健診 ocr 截圖 篩選 比較 複核 微調";
+        if (q && !guideKw.includes(q) && !sec.title.toLowerCase().includes(q)) continue;
+        totalMatches += 3;
+        htmlParts.push(`
+          <div class="card gl-section">
+            <div class="section-title"><span>${esc(sec.title)}</span></div>
+            <div class="gl-section-sub">${esc(sec.sub)}</div>
+            <div class="gl-steps">
+              <div class="gl-step-card">
+                <div class="gl-step-num">STEP 1 · 縮小清單</div>
+                <div class="gl-step-title">全市場探索</div>
+                <div class="gl-step-body">
+                  <ul>
+                    <li>先選估值年度（4–11 月用當年度；12–3 月初可切換明年度展望）。</li>
+                    <li>點「<strong>★ 雙軸甜蜜點</strong>」或「<strong>值得投資 ≧ 3.0</strong>」搭配現價位置篩選。</li>
+                    <li>視需要排除營建業、KY 股或低存貨免評股。</li>
+                  </ul>
+                </div>
+                <button class="btn btn-sm btn-primary" type="button" data-jump-tab="market">前往全市場探索 →</button>
+              </div>
+              <div class="gl-step-card">
+                <div class="gl-step-num">STEP 2 · 橫向挑強</div>
+                <div class="gl-step-title">多檔 PK 挑強</div>
+                <div class="gl-step-body">
+                  <ul>
+                    <li>把感興趣的股票按 <strong>+ PK</strong>，或直接貼上代號／上傳看盤 App 截圖辨識。</li>
+                    <li>本機 OCR 不會上傳圖片，自動濾除成交量與股價數字。</li>
+                    <li>並排比較總分、金框最強單項、輔助警示與五色現價位置。</li>
+                  </ul>
+                </div>
+                <button class="btn btn-sm btn-primary" type="button" data-jump-tab="pk">前往多檔 PK →</button>
+              </div>
+              <div class="gl-step-card">
+                <div class="gl-step-num">STEP 3 · 深度複核</div>
+                <div class="gl-step-title">個股健診</div>
+                <div class="gl-step-body">
+                  <ul>
+                    <li>看四項輔助排雷與近 6 期／近 4 季柱狀趨勢圖（是在轉強還是下滑）。</li>
+                    <li>確認估價把握度與歷次合理區間軌跡圖（往上墊高或往下萎縮）。</li>
+                    <li>用「主觀微調試算」測試自己的成長率／淨利率假設與安全邊際。</li>
+                  </ul>
+                </div>
+                <button class="btn btn-sm btn-primary" type="button" data-jump-tab="health">前往個股健診 →</button>
+              </div>
+            </div>
+          </div>`);
+        continue;
+      }
+
+      const matchedZoneRows = sec.hasZoneTable
+        ? GLOSSARY_ZONES_ROWS.filter((r) => !q || `${r.name} ${r.cond} ${r.desc} ${r.kw}`.toLowerCase().includes(q))
+        : [];
+      const matchedItems = (sec.items || []).filter(
+        (it) => !q || `${it.title} ${it.def} ${it.note || ""} ${it.kw || ""}`.toLowerCase().includes(q)
+      );
+
+      if (!matchedZoneRows.length && !matchedItems.length) continue;
+      totalMatches += matchedZoneRows.length + matchedItems.length;
+
+      let zoneTableHtml = "";
+      if (matchedZoneRows.length) {
+        zoneTableHtml = `
+          <div class="table-scroll" style="margin-bottom:${matchedItems.length ? "12px" : "0"};">
+            <table class="data-table gl-zone-table" style="font-size:12.5px;">
+              <thead>
+                <tr>
+                  <th style="min-width:165px;">膠囊顏色與樣式</th>
+                  <th style="min-width:145px;">判定條件</th>
+                  <th style="min-width:155px;">分區名稱</th>
+                  <th>白話含義與歷史回測定位</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${matchedZoneRows.map((r) => `
+                  <tr>
+                    <td>${r.pill}</td>
+                    <td class="tabular" style="font-weight:600;color:var(--navy);">${esc(r.cond)}</td>
+                    <td style="font-weight:700;color:var(--navy);">${esc(r.name)}</td>
+                    <td style="line-height:1.55;">${esc(r.desc)}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>`;
+      }
+
+      const itemsHtml = matchedItems.length
+        ? `<div class="gl-grid">
+            ${matchedItems.map((it) => `
+              <div class="gl-item ${it.highlight ? "gl-highlight" : ""}">
+                <div class="gl-term-head">
+                  <span class="gl-term-title">${esc(it.title)}</span>
+                  ${it.preview ? `<span class="gl-preview">${it.preview}</span>` : ""}
+                </div>
+                <div class="gl-def">${esc(it.def)}</div>
+                ${it.note ? `<div class="gl-note">${esc(it.note)}</div>` : ""}
+              </div>`).join("")}
+          </div>`
+        : "";
+
+      const honestHtml = sec.hasHonestNote
+        ? `<div class="gl-honest-note">
+            <strong>誠實定位提醒：</strong>這套系統的實證定位是「<strong>幫主動選股的人打敗全市場等權重平均、並避開嚴重估值陷阱的濾網與續抱框架</strong>」。在 2021–2026 由極少數權值股帶動的集中牛市中，它並未打敗 0050／加權報酬指數；若只想買贏大盤且不想研究個股，直接買大盤指數仍是最省力的正解。
+          </div>`
+        : "";
+
+      htmlParts.push(`
+        <div class="card gl-section">
+          <div class="section-title"><span>${esc(sec.title)}</span></div>
+          <div class="gl-section-sub">${esc(sec.sub)}</div>
+          ${zoneTableHtml}
+          ${itemsHtml}
+          ${honestHtml}
+        </div>`);
+    }
+
+    if (countLbl) {
+      countLbl.textContent = q || cat !== "all" ? `符合 ${totalMatches} 項定義` : `共 ${totalMatches} 項名詞定義`;
+    }
+
+    if (!htmlParts.length) {
+      content.innerHTML = `
+        <div class="card empty-state">
+          找不到包含「<strong>${esc(state.glossary.q)}</strong>」的名詞定義。<br/>
+          <button id="gl-empty-reset" class="btn btn-sm" type="button" style="margin-top:10px;">清除搜尋並顯示全部</button>
+        </div>`;
+      const rb = document.getElementById("gl-empty-reset");
+      if (rb) {
+        rb.addEventListener("click", () => {
+          state.glossary.q = "";
+          state.glossary.cat = "all";
+          const inp = document.getElementById("gl-search");
+          if (inp) inp.value = "";
+          document.querySelectorAll("[data-gl-cat]").forEach((b) => b.classList.toggle("active", b.dataset.glCat === "all"));
+          renderGlossary();
+        });
+      }
+      return;
+    }
+
+    content.innerHTML = htmlParts.join("");
+    content.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab));
+    });
+  }
+
+  function setupGlossaryControls() {
+    const inp = document.getElementById("gl-search");
+    const clearBtn = document.getElementById("gl-clear-btn");
+    if (inp) {
+      inp.addEventListener("input", () => {
+        state.glossary.q = inp.value;
+        renderGlossary();
+      });
+    }
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        state.glossary.q = "";
+        if (inp) {
+          inp.value = "";
+          inp.focus();
+        }
+        renderGlossary();
+      });
+    }
+    document.querySelectorAll("[data-gl-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.glossary.cat = btn.dataset.glCat;
+        document.querySelectorAll("[data-gl-cat]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderGlossary();
+      });
+    });
+    renderGlossary();
+  }
+
   // ==================== Boot ====================
   async function init() {
     document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -2527,6 +2966,7 @@
     updatePkBadge();
     setupSearchAutocomplete();
     setupPkControls();
+    setupGlossaryControls();
 
     try {
       const r = await fetch("/api/meta");

@@ -24,6 +24,7 @@
           多檔 PK 挑強 <span id="nav-pk-count" class="pk-count-badge">0</span>
         </button>
         <button id="tab-btn-market" class="nav-tab" data-tab="market" type="button">全市場探索</button>
+        <button id="tab-btn-glossary" class="nav-tab" data-tab="glossary" type="button">名詞速查</button>
       </nav>
       <div id="topbar-meta" class="meta-pill tabular">載入資料期別中…</div>
     </div>
@@ -226,6 +227,40 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- ==================== TAB 4: 名詞速查 ==================== -->
+    <section id="panel-glossary" class="tab-panel">
+      <div class="card">
+        <div class="section-title">
+          <span>名詞定義與新手速查手冊</span>
+          <span id="gl-count-label" class="section-note tabular"></span>
+        </div>
+        <div class="gl-intro-note">
+          <strong>先記住一個核心原則：</strong>本網站不是自動報明牌工具，而是將黃國華《格局：財務六大指標》的體質篩選與歷史本益比估價系統化的<strong>濾網與續抱框架</strong>。所有數字會隨著<strong>每月營收</strong>與<strong>每季財報</strong>動態更新，請勿只憑單一快照下結論。
+        </div>
+        <div class="filter-row" style="margin-top:12px;">
+          <input
+            id="gl-search"
+            class="text-input"
+            type="text"
+            autocomplete="off"
+            placeholder="搜尋名詞或關鍵字（例如：雙軸甜蜜點、距低點L、把握度、MDD、高檔交待、6863）…"
+            style="min-width:260px;flex:1 1 280px;"
+          />
+          <button id="gl-clear-btn" class="btn btn-sm hidden" type="button">清除搜尋</button>
+        </div>
+        <div class="quick-chips" style="margin-top:4px;">
+          <button class="chip-btn active" data-gl-cat="all" type="button">全部</button>
+          <button class="chip-btn" data-gl-cat="zones" type="button">五色膠囊與甜蜜點</button>
+          <button class="chip-btn" data-gl-cat="six" type="button">六大指標與門檻</button>
+          <button class="chip-btn" data-gl-cat="val" type="button">預估 EPS 與估價</button>
+          <button class="chip-btn" data-gl-cat="bt" type="button">回測名詞</button>
+          <button class="chip-btn" data-gl-cat="guide" type="button">新手 3 步驟</button>
+        </div>
+      </div>
+
+      <div id="gl-content" style="margin-top:16px;"></div>
     </section>
   </main>
 

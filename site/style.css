@@ -1813,3 +1813,163 @@ table.data-table thead .sticky-col {
     display: flex;
   }
 }
+
+/* ==================== TAB 4: Glossary ==================== */
+.gl-intro-note {
+  background: var(--gold-bg);
+  border: 1px solid var(--gold-border);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.gl-honest-note {
+  margin-top: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--navy);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.gl-section {
+  margin-bottom: 16px;
+}
+
+.gl-section-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin: -6px 0 12px;
+}
+
+.gl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 12px;
+}
+
+.gl-item {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gl-item.gl-highlight {
+  background: #f3fbf8;
+  border-color: var(--g-aa-bd);
+}
+
+.gl-term-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gl-term-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.gl-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.gl-def {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.gl-note {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  line-height: 1.5;
+}
+
+.gl-zone-table td {
+  vertical-align: middle;
+}
+
+.gl-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gl-step-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gl-step-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--gold);
+  letter-spacing: 0.04em;
+}
+
+.gl-step-title {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--navy);
+}
+
+.gl-step-body {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.6;
+  flex: 1;
+}
+
+.gl-step-body ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.gl-step-body li {
+  margin-bottom: 4px;
+}
+
+@media (max-width: 900px) {
+  .gl-steps {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .gl-grid {
+    grid-template-columns: 1fr;
+  }
+  .nav-tab {
+    font-size: 12px;
+    padding: 7px 4px;
+  }
+}
+
