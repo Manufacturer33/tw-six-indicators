@@ -1596,7 +1596,8 @@ table.data-table thead .sticky-col {
   border-color: #f59e0b;
 }
 
-.zone-CHEAP {
+.zone-CHEAP,
+.zone-BELOW_L {
   background: var(--g-aa-bg);
   color: var(--g-aa-fg);
   border-color: var(--g-aa-bd);
@@ -1607,7 +1608,8 @@ table.data-table thead .sticky-col {
   background: #fffbeb;
 }
 
-.zone-FAIR_LOW {
+.zone-FAIR_LOW,
+.zone-L_TO_MID {
   background: #ecfdf5;
   color: #047857;
   border-color: #a7f3d0;
@@ -1619,7 +1621,8 @@ table.data-table thead .sticky-col {
   border-color: #cbd5e1;
 }
 
-.zone-NEAR_HIGH {
+.zone-NEAR_HIGH,
+.zone-MID_TO_H {
   background: var(--gold-bg);
   color: #92400e;
   border-color: var(--gold-border);

@@ -90,6 +90,9 @@ def compact_stock(s: Dict[str, Any]) -> Dict[str, Any]:
         "est_year": ch.get("year"),
         "forward_pe": ch.get("forward_pe"),
         "val_pos_pct": val.get("band_pos_pct"),
+        "val_dist_l_pct": val.get("dist_l_pct"),
+        "val_dist_m_pct": val.get("dist_m_pct"),
+        "val_dist_h_pct": val.get("dist_h_pct"),
         "val_upside_pct": val.get("upside_pct"),
         "val_zone": val.get("zone", "NA"),
         "val_zone_label": val.get("zone_label", "—"),
@@ -325,11 +328,13 @@ def api_market(
             continue
         if vb:
             vz = (s.get("valuation") or {}).get("zone", "NA")
-            if vb == "cheap" and vz != "CHEAP":
+            if vb == "below_l" and vz != "BELOW_L":
                 continue
-            elif vb == "below_mid" and vz not in ("CHEAP", "FAIR_LOW"):
+            elif vb == "l_to_mid" and vz != "L_TO_MID":
                 continue
-            elif vb == "near_high" and vz != "NEAR_HIGH":
+            elif vb == "below_mid" and vz not in ("BELOW_L", "L_TO_MID"):
+                continue
+            elif vb == "mid_to_h" and vz != "MID_TO_H":
                 continue
             elif vb == "above_high" and vz != "RERATING_OR_HOT":
                 continue
@@ -374,6 +379,12 @@ def api_market(
         if sort == "forward_pe":
             v = ((s.get("valuation") or {}).get("curr_horizon") or {}).get("forward_pe")
             return (present(v), v if v is not None else (999999 if not reverse else -1), s["stock_id"])
+        if sort == "val_dist_l_pct":
+            v = (s.get("valuation") or {}).get("dist_l_pct")
+            return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
+        if sort == "val_dist_h_pct":
+            v = (s.get("valuation") or {}).get("dist_h_pct")
+            return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
         if sort == "val_pos_pct":
             v = (s.get("valuation") or {}).get("band_pos_pct")
             return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])

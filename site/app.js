@@ -416,21 +416,34 @@
   }
 
   // ==================== Valuation Engine & Interactive Card (Jiangxing 4528 Method) ====================
-  function valZoneBadge(zone, label, posPct = null) {
+  function valZoneBadge(zone, label, distLPct = null, distHPct = null) {
     const z = zone || "NA";
     const lbl = label || "不適用";
+    const fmtPct = (v) => `${v > 0 ? "+" : ""}${Number(v).toFixed(1)}%`;
     const shortMap = {
-      EXTREME_LOW: "遠低於L(失真)",
-      CHEAP: "靠近低點L",
-      FAIR_LOW: "低於中線",
-      FAIR_MID: "合理中段",
-      NEAR_HIGH: "靠近高點H",
-      RERATING_OR_HOT: lbl.includes("重估") ? "業績重估(>H)" : "已超過H",
+      EXTREME_LOW: "遠低於L",
+      BELOW_L: "低於L",
+      L_TO_MID: "L～中線",
+      MID_TO_H: "中線～H",
+      CHEAP: "低於L",
+      FAIR_LOW: "L～中線",
+      FAIR_MID: "中線～H",
+      NEAR_HIGH: "中線～H",
+      RERATING_OR_HOT: (lbl.includes("重估") || lbl.includes("超預期")) ? "超預期(>H)" : "超過H",
       NA: "不適用",
     };
-    const txt = posPct !== null && posPct !== undefined && z !== "NA"
-      ? `${shortMap[z] || lbl} (${Math.round(posPct)}%)`
-      : (shortMap[z] || lbl);
+    let txt = shortMap[z] || lbl;
+    if (z === "EXTREME_LOW" || z === "BELOW_L" || z === "L_TO_MID" || z === "CHEAP" || z === "FAIR_LOW") {
+      if (distLPct !== null && distLPct !== undefined) {
+        txt = `${txt} ${fmtPct(distLPct)}`;
+      }
+    } else if (z === "MID_TO_H" || z === "NEAR_HIGH" || z === "RERATING_OR_HOT" || z === "FAIR_MID") {
+      if (distHPct !== null && distHPct !== undefined) {
+        txt = `${txt} ${fmtPct(distHPct)}`;
+      } else if (distLPct !== null && distLPct !== undefined) {
+        txt = `${txt} L${fmtPct(distLPct)}`;
+      }
+    }
     return `<span class="val-zone-pill zone-${esc(z)}" title="${esc(lbl)}">${esc(txt)}</span>`;
   }
 
@@ -477,20 +490,25 @@
 
     const px = s.close_price;
     const forwardPe = (px && estEps > 0) ? Number((px / estEps).toFixed(1)) : null;
-    let targetLow = null, targetHigh = null, lowFulfillPx = null, highFulfillPx = null;
+    let targetLow = null, targetMid = null, targetHigh = null, lowFulfillPx = null, highFulfillPx = null;
     let lowFulfilled = null, highFulfilled = null;
+    let distLPct = null, distMPct = null, distHPct = null;
     let upsidePct = null, downsidePct = null, bandPosPct = null, rewardRisk = null;
     let zone = "NA", zoneLabel = "不適用";
 
     if (px && px > 0 && estEps > 0 && peLow && peHigh && peHigh > peLow) {
       targetLow = Number((peLow * estEps).toFixed(2));
       targetHigh = Number((peHigh * estEps).toFixed(2));
+      targetMid = Number(((targetLow + targetHigh) / 2).toFixed(2));
       highFulfillPx = Number((targetHigh / 1.05).toFixed(2));
       lowFulfillPx = Number((targetLow * 1.10).toFixed(2));
       if (horizon === "curr" && v.ytd_year === targetYear) {
         if (v.ytd_high !== null && v.ytd_high !== undefined) highFulfilled = v.ytd_high >= highFulfillPx;
         if (v.ytd_low !== null && v.ytd_low !== undefined) lowFulfilled = v.ytd_low <= lowFulfillPx;
       }
+      distLPct = Number(((px / targetLow - 1) * 100).toFixed(1));
+      distMPct = Number(((px / targetMid - 1) * 100).toFixed(1));
+      distHPct = Number(((px / targetHigh - 1) * 100).toFixed(1));
       upsidePct = Number(((targetHigh / px - 1) * 100).toFixed(1));
       downsidePct = Number(((targetLow / px - 1) * 100).toFixed(1));
       bandPosPct = targetHigh > targetLow + 0.01
@@ -499,26 +517,23 @@
       const riskAbs = Math.abs(Math.min(0, downsidePct));
       rewardRisk = upsidePct > 0 ? (riskAbs >= 1.0 ? Number((upsidePct / riskAbs).toFixed(2)) : null) : 0.0;
 
-      if (bandPosPct < -50 || upsidePct >= 100) {
+      if (distLPct < -20) {
         zone = "EXTREME_LOW";
-        zoneLabel = "遠低於合理低點 L（低基期PE失真，慎防錯覺）";
-      } else if (bandPosPct <= 33) {
-        zone = "CHEAP";
-        zoneLabel = "靠近合理低點 L（真正便宜區）";
-      } else if (bandPosPct <= 50) {
-        zone = "FAIR_LOW";
-        zoneLabel = "合理偏低（低於 L～H 中線）";
-      } else if (bandPosPct <= 67) {
-        zone = "FAIR_MID";
-        zoneLabel = "合理中段（L～H 中間）";
-      } else if (bandPosPct <= 100) {
-        zone = "NEAR_HIGH";
-        zoneLabel = "靠近合理高點 H（穩健強勢區）";
+        zoneLabel = "遠低於 L（低基期失真）";
+      } else if (px < targetLow) {
+        zone = "BELOW_L";
+        zoneLabel = "低於低點 L（抗跌折價區）";
+      } else if (px <= targetMid) {
+        zone = "L_TO_MID";
+        zoneLabel = "L～中線（核心修復區）";
+      } else if (px <= targetHigh) {
+        zone = "MID_TO_H";
+        zoneLabel = "中線～H（穩健趨勢區）";
       } else {
         zone = "RERATING_OR_HOT";
         zoneLabel = (s.investable && (v.rev_tracking === "BEAT" || v.margin_tracking === "BEAT"))
-          ? "超過合理高點 H（業績重估期）"
-          : "超過合理高點 H（留意追高風險）";
+          ? "超過高點 H（業績超預期）"
+          : "超過高點 H（無驚喜追高風險）";
       }
     }
 
@@ -526,8 +541,9 @@
       v, ch, nh, horizon, peWin, has3y, isCustom,
       targetYear, revYoy, netMargin, dilutionPct, peLow, peHigh,
       estEps, estRemRevM, estFullRevM, forwardPe,
-      targetLow, targetHigh, lowFulfillPx, highFulfillPx,
-      lowFulfilled, highFulfilled, upsidePct, downsidePct, bandPosPct, rewardRisk,
+      targetLow, targetMid, targetHigh, lowFulfillPx, highFulfillPx,
+      lowFulfilled, highFulfilled, distLPct, distMPct, distHPct,
+      upsidePct, downsidePct, bandPosPct, rewardRisk,
       zone, zoneLabel,
     };
   }
@@ -712,7 +728,7 @@
           <td class="num tabular">${p.th !== null ? fmtPrice(p.th) : "—"}</td>
           <td class="num tabular" style="font-weight:700;">${p.px !== null ? fmtPrice(p.px) : "—"}</td>
           <td class="num tabular">${p.fpe !== null ? `${p.fpe.toFixed(1)}x` : "—"}</td>
-          <td class="center">${valZoneBadge(p.zone, "", p.pos)}</td>
+          <td class="center">${valZoneBadge(p.zone, "", p.dist_l, p.dist_h)}</td>
         </tr>`;
     }).join("");
 
@@ -738,11 +754,11 @@
                 <th class="num">預估年度 / EPS</th>
                 <th class="num">歷史PE區間</th>
                 <th class="num">合理低點 L</th>
-                <th class="num">50% 中線</th>
+                <th class="num">中線 M</th>
                 <th class="num">合理高點 H</th>
                 <th class="num">當時股價</th>
                 <th class="num">當時預估PE</th>
-                <th class="center">當時位階</th>
+                <th class="center">當時位置</th>
               </tr>
             </thead>
             <tbody>${tableRowsHtml}</tbody>
@@ -804,15 +820,16 @@
     }
 
     let gaugeHtml = "";
-    if (lv.targetLow !== null && lv.targetHigh !== null && lv.bandPosPct !== null) {
+    if (lv.targetLow !== null && lv.targetHigh !== null && lv.distLPct !== null && lv.distHPct !== null) {
       const clampedPin = Math.max(0, Math.min(100, lv.bandPosPct));
       const low10Pos = Math.max(0, Math.min(100, ((lv.lowFulfillPx - lv.targetLow) / (lv.targetHigh - lv.targetLow)) * 100));
       const high5Pos = Math.max(0, Math.min(100, ((lv.highFulfillPx - lv.targetLow) / (lv.targetHigh - lv.targetLow)) * 100));
-      const posNote = lv.bandPosPct < 0
-        ? `低於歷史低點目標價（位階 ${lv.bandPosPct.toFixed(1)}%）`
-        : (lv.bandPosPct > 100
-          ? `高於歷史高點目標價（位階 ${lv.bandPosPct.toFixed(1)}%）`
-          : `區間位階 ${lv.bandPosPct.toFixed(1)}%（50% 以下為報酬 > 風險）`);
+      const fmtP = (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+      const posNote = s.close_price < lv.targetLow
+        ? `低於低點 L ${fmtP(lv.distLPct)} · 距高點 H ${fmtP(lv.distHPct)}`
+        : (s.close_price > lv.targetHigh
+          ? `超過高點 H ${fmtP(lv.distHPct)} · 距低點 L ${fmtP(lv.distLPct)}`
+          : `距低點 L ${fmtP(lv.distLPct)} · 距高點 H ${fmtP(lv.distHPct)}（${s.close_price <= lv.targetMid ? "低於中線 M" : "高於中線 M"}）`);
       gaugeHtml = `
         <div class="val-gauge-box">
           <div class="val-gauge-top">
@@ -820,17 +837,17 @@
               <strong style="color:var(--navy);">現價 ${fmtPrice(s.close_price)} 元</strong>
               <span class="section-note" style="margin-left:6px;">${esc(posNote)}</span>
             </div>
-            <div>${valZoneBadge(lv.zone, lv.zoneLabel, lv.bandPosPct)}</div>
+            <div>${valZoneBadge(lv.zone, lv.zoneLabel, lv.distLPct, lv.distHPct)}</div>
           </div>
           <div class="val-gauge-bar">
             <div class="val-gauge-tick" style="left:${low10Pos.toFixed(1)}%;" title="低檔+10%交待價 ${fmtPrice(lv.lowFulfillPx)}"></div>
-            <div class="val-gauge-midline" title="50% 預期報酬 = 預期風險中線"></div>
+            <div class="val-gauge-midline" title="中線 M（L 與 H 平均值）"></div>
             <div class="val-gauge-tick" style="left:${high5Pos.toFixed(1)}%;" title="高檔扣5%交待價 ${fmtPrice(lv.highFulfillPx)}"></div>
             <div class="val-gauge-pin" style="left:${clampedPin.toFixed(1)}%;" title="現價 ${fmtPrice(s.close_price)}"></div>
           </div>
           <div class="val-gauge-labels">
             <span>低點價 L：<strong>${fmtPrice(lv.targetLow)}</strong>（${lv.peLow.toFixed(1)}x）</span>
-            <span>50% 中線：<strong>${fmtPrice((lv.targetLow + lv.targetHigh) / 2)}</strong></span>
+            <span>中線 M：<strong>${fmtPrice(lv.targetMid)}</strong></span>
             <span>高點價 H：<strong>${fmtPrice(lv.targetHigh)}</strong>（${lv.peHigh.toFixed(1)}x）</span>
           </div>
         </div>`;
@@ -914,7 +931,7 @@
             現價 ${fmtPrice(s.close_price)} ÷ EPS ${lv.estEps.toFixed(2)} · 近四季 PE ${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}
           </div>
         </div>
-        <div class="val-kpi-box ${lv.zone === "CHEAP" || lv.zone === "FAIR_LOW" ? "highlight-good" : (lv.zone === "EXTREME_LOW" ? "highlight-warn" : "")}">
+        <div class="val-kpi-box ${lv.zone === "BELOW_L" || lv.zone === "L_TO_MID" ? "highlight-good" : (lv.zone === "EXTREME_LOW" ? "highlight-warn" : "")}">
           <div class="val-kpi-label">推估合理高低價區間</div>
           <div class="val-kpi-main" style="font-size:18.5px;">${lv.targetLow !== null ? `${fmtPrice(lv.targetLow)} ～ ${fmtPrice(lv.targetHigh)}` : "—"}</div>
           <div class="val-kpi-sub">
@@ -933,7 +950,7 @@
       ${gaugeHtml}
       ${lv.zone === "EXTREME_LOW" ? `
       <div class="val-mirage-warn">
-        <strong>⚠ 遠低於合理低點 L（低基期 PE 失真提醒）：</strong>目前股價相較推估合理高低價區間屬於 <strong>遠低於 L／距高點 H 差距 ≧ 100%</strong>。十年回測顯示，通過六大指標但遠低於合理低點 L 的標的，多因過去景氣谷底微利年度拉高歷史本益比區間（各週期 αEW 皆為負值）；建議切換「近 3 年 PE」或於下方微調歷史高低本益比複核。
+        <strong>⚠ 遠低於合理低點 L（低基期 PE 失真提醒）：</strong>目前現價較合理低點 L 低超過 <strong>20%</strong>（距 L ${lv.distLPct !== null ? `${lv.distLPct.toFixed(1)}%` : "—"}）。動態回測顯示，通過六大指標但遠低於 L（&lt;-20%）的標的，多因景氣谷底微利年度拉高歷史 PE；在下次季報視窗（Next-Q）IS／OOS 超額報酬皆為負（-1.24%／-1.19%），建議切換「近 3 年 PE」或手動微調歷史 PE 複核。
       </div>` : ""}
 
       <div class="val-split-grid">
@@ -1050,10 +1067,10 @@
       ${renderValuationHistoryBlock(v, state.valHistoryMode)}
 
       <div class="val-audit-note">
-        <strong>十年歷史回測實證須知（2018–2026，7,403 筆合格觀察點／統一以「現價 vs 合理高低價 L～H」判讀）：</strong>
-        ① <strong>六大指標提供可預測性前提</strong>：通過<strong>《格局 ≧ 3.0 無 C》＋高把握度</strong>後，年中 EPS 預估誤差中位數大幅下降。
-        ② <strong>避開兩端陷阱</strong>：<strong>遠低於合理低點 L（低基期 PE 失真）</strong>在 1–3 個月及 IS／OOS 四組切分中超額報酬皆為負值；<strong>超過合理高點 H</strong> 須區分「<strong>業績超乎預期</strong>」與「<strong>無驚喜追高</strong>」，且回撤風險顯著偏高。
-        ③ <strong>短線 1–3 個月 vs 中線 6–12 個月</strong>：高把握度且<strong>靠近合理低點 L（真正便宜區）</strong>具備最低回撤與最強樣本外表現；<strong>靠近合理高點 H（穩健強勢區）</strong>在 1–3 個月勝率亦佳；<strong>低於中線</strong>則適合 6–12 個月估值修復。
+        <strong>動態歷史回測實證須知（2018–2026，7,850 筆合格觀察點／對齊月營收與季報更新節奏，扣台股來回稅費 0.671%）：</strong>
+        ① <strong>看期望報酬與賺賠比，不單看勝率</strong>：高把握度動態續抱波段（允許單月微幅回檔不急砍）勝率 49.4%，但靠平均獲利 <strong>+21.6%</strong> vs 平均虧損 <strong>-10.1%</strong>，交出 <strong>+5.57%</strong> 淨期望報酬與賺賠比（PF）<strong>2.10</strong>。
+        ② <strong>避開兩端陷阱</strong>：<strong>遠低於低點 L（距 L &lt; -20%）</strong>在下次季報視窗（Next-Q）IS／OOS 超額報酬皆為負（-1.24%／-1.19%），機械持有年化僅 +1.72%（MDD -48.72%）；<strong>超過高點 H 且無業績驚喜</strong>在 Next-Q 超額報酬為負（-0.51%），機械持有 OOS MDD 達 -59.04%。
+        ③ <strong>進場分區 vs 動態續抱</strong>：<strong>低於 L（-20%～0%）</strong>回撤最小（Next-Q MAE -3.7%、PF 2.29）；<strong>L～中線（核心修復區）</strong>在下次季報視窗最均衡（Mean +4.29%、PF 2.17；高把握度 OOS +5.00%）。實戰採<strong>「Z1+Z2 進場 ＋ 基本面達標動態續抱（季換倉）」</strong>，OOS 淨年化達 <strong>+21.42%（MAR 0.80）</strong>，大幅勝過漲離便宜區即機械賣飛（+11.16%）。
       </div>
     `;
   }
@@ -1239,8 +1256,8 @@
                 <div class="mini-stat-val">${fmtNum(chHero.est_eps, 2)} 元 / ${chHero.forward_pe !== null ? `${fmtNum(chHero.forward_pe, 1)}x` : "—"}</div>
               </div>
               <div>
-                <div class="mini-stat-label">估值區間位階</div>
-                <div class="mini-stat-val" style="padding-top:2px;">${valZoneBadge(vHero.zone, vHero.zone_label, vHero.band_pos_pct)}</div>
+                <div class="mini-stat-label">現價位置（L～H）</div>
+                <div class="mini-stat-val" style="padding-top:2px;">${valZoneBadge(vHero.zone, vHero.zone_label, vHero.dist_l_pct, vHero.dist_h_pct)}</div>
               </div>` : ""}
               <div>
                 <div class="mini-stat-label">資料基準</div>
@@ -1816,14 +1833,14 @@
               <button class="stock-link-btn" data-open-health="${esc(r.stock_id)}" type="button">
                 <strong>${esc(r.stock_id)} ${esc(r.name)}</strong>
               </button>
-              ${v.sweet_spot ? `<span class="tag tag-pass" style="font-size:10px;padding:0 4px;" title="雙軸甜蜜點：格局≧3.0＋高把握度＋位階≦67%">★</span>` : ""}
+              ${v.sweet_spot ? `<span class="tag tag-pass" style="font-size:10px;padding:0 4px;" title="雙軸甜蜜點：格局≧3.0＋高把握度＋距低點L≧-20%且低於中線M">★</span>` : ""}
             </div>
             <div style="font-size:11px;color:var(--text-muted);padding-left:24px;">${esc(r.industry)}${r.active_indicators === 5 ? " · 5項" : ""}</div>
           </td>
           <td class="num">${fmtPrice(r.close_price)}</td>
           <td class="num">${r.pe_ttm !== null ? `${fmtNum(r.pe_ttm, 1)}x` : "—"}</td>
           <td class="num" title="${ch.est_eps !== null && ch.est_eps !== undefined ? `${ch.year}E EPS ${fmtNum(ch.est_eps, 2)}元` : ""}">${ch.forward_pe !== null && ch.forward_pe !== undefined ? `${fmtNum(ch.forward_pe, 1)}x` : "—"}</td>
-          <td class="center">${isFin ? "—" : valZoneBadge(v.zone, v.zone_label, v.band_pos_pct)}</td>
+          <td class="center">${isFin ? "—" : valZoneBadge(v.zone, v.zone_label, v.dist_l_pct, v.dist_h_pct)}</td>
           <td class="num" style="font-size:15px;font-weight:800;color:${r.investable ? "var(--g-aa-fg)" : "var(--navy)"};">
             ${r.avg_score !== null ? r.avg_score.toFixed(2) : "—"}
           </td>
@@ -1866,7 +1883,7 @@
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
             ${gateTag}
-            ${r.is_financial ? "" : valZoneBadge(v.zone, v.zone_label, v.band_pos_pct)}
+            ${r.is_financial ? "" : valZoneBadge(v.zone, v.zone_label, v.dist_l_pct, v.dist_h_pct)}
             ${v.sweet_spot ? `<span class="tag tag-pass">★ 雙軸甜蜜點</span>` : ""}
             ${(r.aux_warnings || []).length ? `<span class="tag tag-warn">⚠ ${r.aux_warnings.length} 項輔助警示</span>` : ""}
           </div>
@@ -2014,9 +2031,9 @@
         <div class="kpi-sub">占市場 ${(sm.investable_ge_30 / sm.scored_complete * 100).toFixed(1)}% · 嚴格≧3.2 共 ${sm.investable_strict_ge_32} 檔</div>
       </div>
       <div class="kpi-tile">
-        <div class="kpi-label">★ 雙軸甜蜜點（基本面＋估值）</div>
+        <div class="kpi-label">★ 雙軸甜蜜點（Z1+Z2 進場區）</div>
         <div class="kpi-val" style="color:var(--g-a-fg);">${sm.sweet_spot_count ?? "—"}</div>
-        <div class="kpi-sub">格局≧3.0 ＋ 高把握度 ＋ 位階≦67%</div>
+        <div class="kpi-sub">格局≧3.0 ＋ 高把握度 ＋ 距L≧-20%且低於中線</div>
       </div>
       <div class="kpi-tile">
         <div class="kpi-label">全市場平均總分</div>
@@ -2059,9 +2076,20 @@
         const gateHtml = s.investable
           ? `<span class="tag tag-pass">合格</span>`
           : `<span class="tag">${!s.gates.no_zero_item ? "含0" : (!s.gates.no_drop_03 ? "驟降" : "未達")}</span>`;
-        const upv = s.val_upside_pct;
-        const upCell = upv !== null && upv !== undefined
-          ? `<span style="font-weight:700;color:${s.val_zone === "EXTREME_LOW" || upv >= 100 ? "#b45309" : (upv < 0 ? "var(--g-c-fg)" : (s.val_zone === "CHEAP" || s.val_zone === "FAIR_LOW" ? "var(--g-aa-fg)" : "var(--text)"))};" title="${s.val_zone === "EXTREME_LOW" || upv >= 100 ? "遠低於 L／距高點 H 差距≧100%，留意低基期 PE 失真" : "從現價漲至合理高點 H 的差距"}">${upv >= 0 ? "+" : ""}${fmtNum(upv, 1)}%</span>`
+        const dlv = s.val_dist_l_pct;
+        const dhv = s.val_dist_h_pct;
+        const dlTitle = dlv !== null && dlv !== undefined
+          ? (s.val_zone === "EXTREME_LOW"
+            ? `距低點 L ${dlv.toFixed(1)}%（低於 -20%，留意低基期 PE 失真）`
+            : `現價距低點 L ${dlv >= 0 ? "+" : ""}${dlv.toFixed(1)}%${dhv !== null && dhv !== undefined ? ` / 距高點 H ${dhv >= 0 ? "+" : ""}${dhv.toFixed(1)}%` : ""}`)
+          : "";
+        const dlColor = s.val_zone === "EXTREME_LOW"
+          ? "#b45309"
+          : ((s.val_zone === "BELOW_L" || s.val_zone === "L_TO_MID")
+            ? "var(--g-aa-fg)"
+            : (s.val_zone === "RERATING_OR_HOT" ? "var(--g-c-fg)" : "var(--text)"));
+        const dlCell = dlv !== null && dlv !== undefined
+          ? `<span style="font-weight:700;color:${dlColor};" title="${esc(dlTitle)}">${dlv >= 0 ? "+" : ""}${fmtNum(dlv, 1)}%</span>`
           : "—";
         return `
           <tr>
@@ -2069,7 +2097,7 @@
               <button class="stock-link-btn" data-open-health="${esc(s.stock_id)}" type="button">
                 <strong>${esc(s.stock_id)} ${esc(s.name)}</strong>
               </button>
-              ${s.val_sweet_spot ? `<span class="tag tag-pass" style="margin-left:3px;font-size:10px;padding:0 4px;" title="雙軸甜蜜點">★</span>` : ""}
+              ${s.val_sweet_spot ? `<span class="tag tag-pass" style="margin-left:3px;font-size:10px;padding:0 4px;" title="雙軸甜蜜點（Z1+Z2）">★</span>` : ""}
               ${s.is_ky ? `<span class="tag tag-ky" style="margin-left:3px;font-size:10px;padding:0 4px;">KY</span>` : ""}
               ${s.active_indicators === 5 ? `<span class="tag" style="margin-left:3px;font-size:10px;padding:0 4px;">5項</span>` : ""}
             </td>
@@ -2077,8 +2105,8 @@
             <td class="num">${fmtPrice(s.close_price)}</td>
             <td class="num">${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}</td>
             <td class="num" title="${s.est_eps !== null && s.est_eps !== undefined ? `${s.est_year}E EPS ${fmtNum(s.est_eps, 2)}元` : ""}">${s.forward_pe !== null && s.forward_pe !== undefined ? `${fmtNum(s.forward_pe, 1)}x` : "—"}</td>
-            <td class="num">${upCell}</td>
-            <td class="center">${valZoneBadge(s.val_zone, s.val_zone_label, s.val_pos_pct)}</td>
+            <td class="num">${dlCell}</td>
+            <td class="center">${valZoneBadge(s.val_zone, s.val_zone_label, s.val_dist_l_pct, s.val_dist_h_pct)}</td>
             <td class="num" style="font-weight:700;color:${s.investable ? "var(--g-aa-fg)" : "var(--navy)"};">${s.avg_score !== null ? s.avg_score.toFixed(2) : "—"}</td>
             <td class="num">${fmtDelta(s.score_delta)}</td>
             <td class="center">${gradeBadge(g.rev_yoy)}</td>
@@ -2182,7 +2210,7 @@
     const data = await r.json();
     const header = [
       "代號", "名稱", "產業", "市場", "收盤價", "本益比", "近四季EPS",
-      "預估EPS", "預估本益比", "距高點H%", "現價位置%", "現價區間", "雙軸甜蜜點",
+      "預估EPS", "預估本益比", "距低點L%", "距高點H%", "現價區間", "雙軸甜蜜點",
       "平均總分", "較上期", "營收", "營益率", "稅後淨利YoY", "EPS評等", "存貨周轉", "自由現金流", "通過門檻",
     ];
     const lines = [header.join(",")];
@@ -2191,7 +2219,7 @@
       lines.push([
         s.stock_id, s.name, s.industry, s.market,
         s.close_price ?? "", s.pe_ttm ?? "", s.eps_ttm ?? "",
-        s.est_eps ?? "", s.forward_pe ?? "", s.val_upside_pct ?? "", s.val_pos_pct ?? "", s.val_zone_label ?? "", s.val_sweet_spot ? "Y" : "N",
+        s.est_eps ?? "", s.forward_pe ?? "", s.val_dist_l_pct ?? "", s.val_dist_h_pct ?? "", s.val_zone_label ?? "", s.val_sweet_spot ? "Y" : "N",
         s.avg_score ?? "", s.score_delta ?? "",
         g.rev_yoy ?? "", g.op_margin ?? "", g.ni_yoy ?? "", g.eps ?? "", g.inv_turnover ?? "", g.fcf ?? "",
         s.investable ? "Y" : "N",
@@ -2234,8 +2262,8 @@
     if (valBandSelect) {
       valBandSelect.addEventListener("change", (e) => {
         state.market.val_band = e.target.value;
-        if (e.target.value === "cheap" || e.target.value === "below_mid") {
-          state.market.sort = "val_pos_pct";
+        if (e.target.value === "below_l" || e.target.value === "l_to_mid" || e.target.value === "below_mid") {
+          state.market.sort = "val_dist_l_pct";
           state.market.order = "asc";
         } else if (e.target.value) {
           state.market.sort = "avg_score";
@@ -2315,7 +2343,7 @@
           state.market.order = state.market.order === "desc" ? "asc" : "desc";
         } else {
           state.market.sort = key;
-          state.market.order = ["stock_id", "pe_ttm", "forward_pe", "val_pos_pct"].includes(key) ? "asc" : "desc";
+          state.market.order = ["stock_id", "pe_ttm", "forward_pe", "val_dist_l_pct", "val_dist_h_pct", "val_pos_pct"].includes(key) ? "asc" : "desc";
         }
         state.market.page = 1;
         loadMarketTable();

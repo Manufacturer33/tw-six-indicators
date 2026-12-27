@@ -97,6 +97,9 @@
       est_year: ch.year ?? null,
       forward_pe: ch.forward_pe ?? null,
       val_pos_pct: val.band_pos_pct ?? null,
+      val_dist_l_pct: val.dist_l_pct ?? null,
+      val_dist_m_pct: val.dist_m_pct ?? null,
+      val_dist_h_pct: val.dist_h_pct ?? null,
       val_upside_pct: val.upside_pct ?? null,
       val_zone: val.zone || "NA",
       val_zone_label: val.zone_label || "—",
@@ -273,9 +276,10 @@
       if (f.sweet_spot_only && !((s.valuation || {}).sweet_spot)) continue;
       if (valBand) {
         const vz = (s.valuation || {}).zone || "NA";
-        if (valBand === "cheap" && vz !== "CHEAP") continue;
-        else if (valBand === "below_mid" && vz !== "CHEAP" && vz !== "FAIR_LOW") continue;
-        else if (valBand === "near_high" && vz !== "NEAR_HIGH") continue;
+        if (valBand === "below_l" && vz !== "BELOW_L") continue;
+        else if (valBand === "l_to_mid" && vz !== "L_TO_MID") continue;
+        else if (valBand === "below_mid" && vz !== "BELOW_L" && vz !== "L_TO_MID") continue;
+        else if (valBand === "mid_to_h" && vz !== "MID_TO_H") continue;
         else if (valBand === "above_high" && vz !== "RERATING_OR_HOT") continue;
         else if (valBand === "extreme_low" && vz !== "EXTREME_LOW") continue;
       }
@@ -304,6 +308,14 @@
       if (sort === "forward_pe") {
         const fpe = ((s.valuation || {}).curr_horizon || {}).forward_pe;
         return [present(fpe), has(fpe) ? fpe : reverse ? -1 : 999999, s.stock_id];
+      }
+      if (sort === "val_dist_l_pct") {
+        const vdl = (s.valuation || {}).dist_l_pct;
+        return [present(vdl), has(vdl) ? vdl : reverse ? -999999 : 999999, s.stock_id];
+      }
+      if (sort === "val_dist_h_pct") {
+        const vdh = (s.valuation || {}).dist_h_pct;
+        return [present(vdh), has(vdh) ? vdh : reverse ? -999999 : 999999, s.stock_id];
       }
       if (sort === "val_pos_pct") {
         const vpos = (s.valuation || {}).band_pos_pct;

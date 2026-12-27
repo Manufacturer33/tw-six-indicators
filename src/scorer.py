@@ -1224,6 +1224,10 @@ def evaluate_valuation(
     low_fulfill_px = None
     high_fulfilled = None
     low_fulfilled = None
+    target_mid = None
+    dist_l_pct = None
+    dist_m_pct = None
+    dist_h_pct = None
     upside_pct = None
     downside_pct = None
     band_pos_pct = None
@@ -1235,6 +1239,7 @@ def evaluate_valuation(
     if px and px > 0 and est_eps_curr > 0 and pe_low_5y and pe_high_5y and pe_high_5y > pe_low_5y:
         target_low = round(pe_low_5y * est_eps_curr, 2)
         target_high = round(pe_high_5y * est_eps_curr, 2)
+        target_mid = round(0.5 * (target_low + target_high), 2)
         high_fulfill_px = round(target_high / 1.05, 2)
         low_fulfill_px = round(target_low * 1.10, 2)
         if ytd_high is not None and ytd_year == curr_yr:
@@ -1242,6 +1247,9 @@ def evaluate_valuation(
         if ytd_low is not None and ytd_year == curr_yr:
             low_fulfilled = bool(ytd_low <= low_fulfill_px)
 
+        dist_l_pct = round((px / target_low - 1.0) * 100.0, 1)
+        dist_m_pct = round((px / target_mid - 1.0) * 100.0, 1)
+        dist_h_pct = round((px / target_high - 1.0) * 100.0, 1)
         upside_pct = round((target_high / px - 1.0) * 100.0, 1)
         downside_pct = round((target_low / px - 1.0) * 100.0, 1)
         if target_high > target_low + 0.01:
@@ -1258,36 +1266,36 @@ def evaluate_valuation(
             reward_risk = 0.0
         favorable_rr = bool(upside_pct > risk_abs)
 
-        trough_pe_warning = bool(band_pos_pct < -50.0 or upside_pct >= 100.0)
+        trough_pe_warning = bool(dist_l_pct < -20.0)
         if trough_pe_warning:
             zone = "EXTREME_LOW"
-            zone_label = "遠低於合理低點 L（低基期PE失真，慎防錯覺）"
-        elif band_pos_pct <= 33.0:
-            zone = "CHEAP"
-            zone_label = "靠近合理低點 L（真正便宜區）"
-        elif band_pos_pct <= 50.0:
-            zone = "FAIR_LOW"
-            zone_label = "合理偏低（低於 L～H 中線）"
-        elif band_pos_pct <= 67.0:
-            zone = "FAIR_MID"
-            zone_label = "合理中段（L～H 中間）"
-        elif band_pos_pct <= 100.0:
-            zone = "NEAR_HIGH"
-            zone_label = "靠近合理高點 H（穩健強勢區）"
+            zone_label = "遠低於 L（低基期失真）"
+        elif px < target_low:
+            zone = "BELOW_L"
+            zone_label = "低於低點 L（抗跌折價區）"
+        elif px <= target_mid:
+            zone = "L_TO_MID"
+            zone_label = "L～中線（核心修復區）"
+        elif px <= target_high:
+            zone = "MID_TO_H"
+            zone_label = "中線～H（穩健趨勢區）"
         else:
             zone = "RERATING_OR_HOT"
             if investable and (rev_tracking == "BEAT" or margin_tracking == "BEAT"):
-                zone_label = "超過合理高點 H（業績重估期）"
+                zone_label = "超過高點 H（業績超預期）"
             else:
-                zone_label = "超過合理高點 H（留意追高風險）"
+                zone_label = "超過高點 H（無驚喜追高風險）"
     else:
         trough_pe_warning = False
 
     sweet_spot = bool(
         investable
         and confidence == "HIGH"
-        and band_pos_pct is not None
-        and -50.0 <= band_pos_pct <= 67.0
+        and dist_l_pct is not None
+        and dist_l_pct >= -20.0
+        and target_mid is not None
+        and px is not None
+        and px <= target_mid
         and not trough_pe_warning
     )
 
@@ -1301,7 +1309,6 @@ def evaluate_valuation(
             c_ym = h_item["ym"]
             c_yq = h_item["yq"]
             if i_cp == n_hs - 1:
-                tm_curr = round(0.5 * (target_low + target_high), 2) if (target_low is not None and target_high is not None) else None
                 val_history.append({
                     "label": c_lbl,
                     "ym": c_ym,
@@ -1313,11 +1320,13 @@ def evaluate_valuation(
                     "pel": pe_low_5y,
                     "peh": pe_high_5y,
                     "tl": target_low,
-                    "tm": tm_curr,
+                    "tm": target_mid,
                     "th": target_high,
                     "px": px,
                     "fpe": forward_pe,
                     "pos": band_pos_pct,
+                    "dist_l": dist_l_pct,
+                    "dist_h": dist_h_pct,
                     "zone": zone,
                 })
                 continue
@@ -1334,7 +1343,8 @@ def evaluate_valuation(
                 val_history.append({
                     "label": c_lbl, "ym": c_ym, "yq": c_yq, "yr": int(c_ym[:4]) if c_ym else None,
                     "eps": None, "revyoy": None, "nm": None, "pel": cp_pel, "peh": cp_peh,
-                    "tl": None, "tm": None, "th": None, "px": px_cp, "fpe": None, "pos": None, "zone": "NA",
+                    "tl": None, "tm": None, "th": None, "px": px_cp, "fpe": None, "pos": None,
+                    "dist_l": None, "dist_h": None, "zone": "NA",
                 })
                 continue
 
@@ -1354,7 +1364,8 @@ def evaluate_valuation(
                 val_history.append({
                     "label": c_lbl, "ym": c_ym, "yq": c_yq, "yr": int(c_ym[:4]),
                     "eps": None, "revyoy": None, "nm": None, "pel": cp_pel, "peh": cp_peh,
-                    "tl": None, "tm": None, "th": None, "px": px_cp, "fpe": None, "pos": None, "zone": "NA",
+                    "tl": None, "tm": None, "th": None, "px": px_cp, "fpe": None, "pos": None,
+                    "dist_l": None, "dist_h": None, "zone": "NA",
                 })
                 continue
 
@@ -1404,7 +1415,7 @@ def evaluate_valuation(
             tot_ni_cp_k = k_ni_cp + (k_unrep_cp + rem_base_cp * (1.0 + yoy_cp / 100.0)) * (nm_cp / 100.0)
             eps_cp = round(tot_ni_cp_k / sh_use_k, 2) if sh_use_k > 0 else None
             fpe_cp = round(px_cp / eps_cp, 1) if (px_cp and px_cp > 0 and eps_cp and eps_cp > 0) else None
-            tl_cp = tm_cp = th_cp = pos_cp = None
+            tl_cp = tm_cp = th_cp = pos_cp = dist_l_cp = dist_h_cp = None
             zone_cp = "NA"
             if eps_cp and eps_cp > 0 and cp_pel and cp_peh and cp_peh > cp_pel:
                 tl_cp = round(cp_pel * eps_cp, 2)
@@ -1412,17 +1423,16 @@ def evaluate_valuation(
                 tm_cp = round(0.5 * (tl_cp + th_cp), 2)
                 if px_cp and px_cp > 0 and th_cp > tl_cp + 0.01:
                     pos_cp = round((px_cp - tl_cp) / (th_cp - tl_cp) * 100.0, 1)
-                    up_cp = (th_cp / px_cp - 1.0) * 100.0
-                    if pos_cp < -50.0 or up_cp >= 100.0:
+                    dist_l_cp = round((px_cp / tl_cp - 1.0) * 100.0, 1)
+                    dist_h_cp = round((px_cp / th_cp - 1.0) * 100.0, 1)
+                    if dist_l_cp < -20.0:
                         zone_cp = "EXTREME_LOW"
-                    elif pos_cp <= 33.0:
-                        zone_cp = "CHEAP"
-                    elif pos_cp <= 50.0:
-                        zone_cp = "FAIR_LOW"
-                    elif pos_cp <= 67.0:
-                        zone_cp = "FAIR_MID"
-                    elif pos_cp <= 100.0:
-                        zone_cp = "NEAR_HIGH"
+                    elif px_cp < tl_cp:
+                        zone_cp = "BELOW_L"
+                    elif px_cp <= tm_cp:
+                        zone_cp = "L_TO_MID"
+                    elif px_cp <= th_cp:
+                        zone_cp = "MID_TO_H"
                     else:
                         zone_cp = "RERATING_OR_HOT"
 
@@ -1442,6 +1452,8 @@ def evaluate_valuation(
                 "px": px_cp,
                 "fpe": fpe_cp,
                 "pos": pos_cp,
+                "dist_l": dist_l_cp,
+                "dist_h": dist_h_cp,
                 "zone": zone_cp,
             })
 
@@ -1500,11 +1512,15 @@ def evaluate_valuation(
         "ytd_high": ytd_high,
         "ytd_low": ytd_low,
         "target_low": target_low,
+        "target_mid": target_mid,
         "target_high": target_high,
         "low_fulfill_px": low_fulfill_px,
         "high_fulfill_px": high_fulfill_px,
         "low_fulfilled": low_fulfilled,
         "high_fulfilled": high_fulfilled,
+        "dist_l_pct": dist_l_pct,
+        "dist_m_pct": dist_m_pct,
+        "dist_h_pct": dist_h_pct,
         "upside_pct": upside_pct,
         "downside_pct": downside_pct,
         "band_pos_pct": band_pos_pct,

@@ -183,19 +183,30 @@ def test_scored_market_payload_integrity() -> None:
     ]
     assert inverted_pe == [], f"Found inverted 5Y PE bands: {inverted_pe[:5]}"
 
-    # 5340 建榮: symmetric trimming + EXTREME_LOW zone + never sweet_spot
+    # 5340 建榮: symmetric trimming + EXTREME_LOW zone (dist_l < -20%) + never sweet_spot
     s5340 = by_id["5340"]
     v5340 = s5340["valuation"]
     assert abs(v5340["pe_low_5y"] - 39.80) <= 0.05, f"5340 pe_low_5y={v5340['pe_low_5y']} != ~39.80"
+    assert v5340["dist_l_pct"] < -20.0, f"5340 dist_l_pct={v5340['dist_l_pct']} expected < -20%"
     assert v5340["zone"] == "EXTREME_LOW", f"5340 zone={v5340['zone']} != EXTREME_LOW"
     assert v5340["sweet_spot"] is False
 
-    # 6863 永道-KY: Ch.22 false positive cleared after official ajax_t164sb03 verification
+    # 2207 和泰車: direct dist_L = -15.6% (NOT width-distorted -49.3%) -> BELOW_L
+    s2207 = by_id["2207"]
+    v2207 = s2207["valuation"]
+    assert abs(v2207["dist_l_pct"] - (-15.6)) <= 0.3, f"2207 dist_l_pct={v2207['dist_l_pct']} != ~-15.6"
+    assert abs(v2207["dist_h_pct"] - (-35.9)) <= 0.3, f"2207 dist_h_pct={v2207['dist_h_pct']} != ~-35.9"
+    assert v2207["zone"] == "BELOW_L", f"2207 zone={v2207['zone']} != BELOW_L"
+
+    # 6863 永道-KY: Ch.22 false positive cleared + dist_L = -8.7% -> BELOW_L (no longer false EXTREME_LOW from upside>=100)
     s6863 = by_id["6863"]
     w6863 = [w for w in (s6863.get("aux_warnings") or []) if w.get("code") == "INTANGIBLE_SURGE"]
     assert w6863 == [], f"6863 should not trigger INTANGIBLE_SURGE: {w6863}"
+    v6863 = s6863["valuation"]
+    assert abs(v6863["dist_l_pct"] - (-8.7)) <= 0.3, f"6863 dist_l_pct={v6863['dist_l_pct']} != ~-8.7"
+    assert v6863["zone"] == "BELOW_L", f"6863 zone={v6863['zone']} != BELOW_L"
 
-    # EXTREME_LOW stocks never enter sweet_spot
+    # EXTREME_LOW stocks never enter sweet_spot; every sweet_spot must be BELOW_L or L_TO_MID
     ext_sweet = [
         s["stock_id"]
         for s in payload["stocks"]
@@ -203,17 +214,26 @@ def test_scored_market_payload_integrity() -> None:
         and (s.get("valuation") or {}).get("sweet_spot")
     ]
     assert ext_sweet == [], f"EXTREME_LOW stocks must not be sweet_spot: {ext_sweet}"
+    bad_sweet = [
+        (s["stock_id"], (s.get("valuation") or {}).get("zone"))
+        for s in payload["stocks"]
+        if (s.get("valuation") or {}).get("sweet_spot")
+        and (s.get("valuation") or {}).get("zone") not in ("BELOW_L", "L_TO_MID")
+    ]
+    assert bad_sweet == [], f"sweet_spot outside Z1+Z2: {bad_sweet[:5]}"
 
     # 2330 TSMC + 12-period val_history consistency
     tsmc = by_id["2330"]
     tv = tsmc["valuation"]
     assert tv["available"] is True and tv["confidence"] == "HIGH"
     assert tv["curr_horizon"]["est_eps"] > 80 and tv["pe_high_5y"] > tv["pe_low_5y"]
+    assert tv["dist_l_pct"] is not None and tv["dist_h_pct"] is not None and tv["target_mid"] is not None
     vh = tv.get("val_history") or []
     assert len(vh) == 12, f"Expected 12 val_history checkpoints, got {len(vh)}"
     assert vh[-1]["eps"] == tv["curr_horizon"]["est_eps"]
     assert vh[-1]["tl"] == tv["target_low"] and vh[-1]["th"] == tv["target_high"]
     assert vh[-1]["px"] == tsmc["close_price"]
+    assert vh[-1]["dist_l"] == tv["dist_l_pct"] and vh[-1]["dist_h"] == tv["dist_h_pct"]
 
     # Ensure zero 9.99x sentinel artifacts when price <= target_low
     below_low_rr = [
@@ -252,4 +272,4 @@ if __name__ == "__main__":
     test_pdf_p11_three_part_splicing_and_fulfillment()
     test_5340_pe_low_outlier_symmetry()
     test_scored_market_payload_integrity()
-    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, 5340 symmetry, 6863 Ch.22, par-value scaling, 12-period val_history, guardrails)")
+    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, 2207/5340/6863 direct L/M/H, Ch.22, par-value scaling, 12-period val_history, guardrails)")
