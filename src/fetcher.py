@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import statistics
+import sys
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -112,6 +113,10 @@ def init_db(conn: sqlite3.Connection) -> None:
             noncurrent_liab REAL,         -- 非流動負債 (仟元)
             total_equity REAL,            -- 權益總計 (仟元)
             lt_capital_ppe_ratio REAL,    -- 長期資金佔不動產廠房設備比 (%)
+            bs_intangible REAL,           -- 無形資產（含商譽）(仟元)
+            bs_lt_equity_inv REAL,        -- 非流動權益型投資合計 (仟元)
+            bs_amortized_nc REAL,         -- 按攤銷後成本衡量之金融資產－非流動 (仟元)
+            bs_detail_checked INTEGER DEFAULT 0,
             PRIMARY KEY (stock_id, yq)
         );
         CREATE TABLE IF NOT EXISTS annual_valuation_history (
@@ -132,6 +137,15 @@ def init_db(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(quarterly_financials)").fetchall()}
+    for col_name, col_def in (
+        ("bs_intangible", "REAL"),
+        ("bs_lt_equity_inv", "REAL"),
+        ("bs_amortized_nc", "REAL"),
+        ("bs_detail_checked", "INTEGER DEFAULT 0"),
+    ):
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE quarterly_financials ADD COLUMN {col_name} {col_def}")
     conn.commit()
 
 
@@ -956,8 +970,246 @@ def main():
     )
     conn.commit()
     conn.close()
+    verify_ch22_candidates_in_db(DB_PATH)
     print(f"DONE in {time.time() - t0:.1f}s! Database ready at {DB_PATH}", flush=True)
 
 
+def fetch_mops_bs_detail_single(
+    s: requests.Session,
+    stock_id: str,
+    roc_yr: int,
+    q: int,
+) -> Dict[str, Dict[str, float]]:
+    """
+    Fetch individual balance sheet details via official MOPS ajax_t164sb03
+    and extract non-current asset breakdown for both current and prior-year same quarter:
+      - bs_intangible: 無形資產（含商譽）
+      - bs_lt_equity_inv: 採用權益法投資 + FVTPL非流動 + FVTOCI非流動
+      - bs_amortized_nc: 按攤銷後成本衡量之金融資產－非流動（長天期定存／存單／債券，非商譽風險）
+    """
+    curr_yq = f"{roc_yr + 1911}Q{q}"
+    prev_yq = f"{roc_yr + 1910}Q{q}"
+    payload = {
+        "encodeURIComponent": "1",
+        "step": "1",
+        "firstin": "1",
+        "off": "1",
+        "keyword4": "",
+        "code1": "",
+        "TYPEK2": "",
+        "checkbtn": "",
+        "queryName": "co_id",
+        "inpuType": "co_id",
+        "TYPEK": "all",
+        "isnew": "false",
+        "co_id": str(stock_id),
+        "year": str(roc_yr),
+        "season": f"{q:02d}",
+    }
+    html = ""
+    for attempt in range(3):
+        try:
+            r = s.post("https://mopsov.twse.com.tw/mops/web/ajax_t164sb03", data=payload, timeout=15)
+            r.raise_for_status()
+            if "非流動資產" in r.text:
+                html = r.text
+                break
+        except Exception:
+            time.sleep(0.5 * (attempt + 1))
+    if not html:
+        return {}
+
+    soup = BeautifulSoup(html, "html.parser")
+    date_pat = re.compile(r"(\d{2,3})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+    col_map: Dict[str, int] = {}
+    for tr in soup.find_all("tr"):
+        cells = tr.find_all(["th", "td"])
+        if len(cells) < 3:
+            continue
+        texts = [c.get_text(" ", strip=True) for c in cells]
+        hits = []
+        # Walk cell slots accounting for colspan so amount column aligns with <td> rows
+        slot = 0
+        for c, txt in zip(cells, texts):
+            cspan = int(c.get("colspan") or 1)
+            m = date_pat.search(txt)
+            if m:
+                wy = int(m.group(1)) + 1911
+                mo = int(m.group(2))
+                qm = (mo - 1) // 3 + 1
+                hits.append((f"{wy}Q{qm}", slot))
+            slot += cspan
+        if len(hits) >= 2:
+            for yq_lbl, slot_idx in hits:
+                if yq_lbl in (curr_yq, prev_yq):
+                    col_map[yq_lbl] = slot_idx
+            break
+    if curr_yq not in col_map or prev_yq not in col_map:
+        return {}
+
+    out: Dict[str, Dict[str, float]] = {
+        curr_yq: {"bs_intangible": 0.0, "bs_lt_equity_inv": 0.0, "bs_amortized_nc": 0.0, "_gw_only": 0.0, "_has_intang": 0.0},
+        prev_yq: {"bs_intangible": 0.0, "bs_lt_equity_inv": 0.0, "bs_amortized_nc": 0.0, "_gw_only": 0.0, "_has_intang": 0.0},
+    }
+    in_nc = False
+    found_nc_total = False
+    for tr in soup.find_all("tr"):
+        tds = [td.get_text(" ", strip=True) for td in tr.find_all(["td", "th"])]
+        if not tds:
+            continue
+        lbl = re.sub(r"\s+", "", tds[0])
+        if not in_nc:
+            if lbl == "非流動資產":
+                in_nc = True
+            continue
+        if lbl in ("非流動資產合計", "非流動資產總計"):
+            found_nc_total = True
+            break
+        if len(tds) <= max(col_map[curr_yq], col_map[prev_yq]):
+            continue
+
+        def _val_for(yq_k: str) -> float:
+            idx = col_map[yq_k]
+            v = parse_num(tds[idx]) if idx < len(tds) else None
+            return float(v) if v is not None else 0.0
+
+        if lbl.startswith("無形資產") or lbl == "無形資產合計":
+            for yq_k in (curr_yq, prev_yq):
+                out[yq_k]["bs_intangible"] = max(out[yq_k]["bs_intangible"], _val_for(yq_k))
+                out[yq_k]["_has_intang"] = 1.0
+        elif lbl == "商譽":
+            for yq_k in (curr_yq, prev_yq):
+                out[yq_k]["_gw_only"] += _val_for(yq_k)
+        elif (
+            "採用權益法之投資" in lbl
+            or "透過損益按公允價值衡量之金融資產－非流動" in lbl
+            or "透過損益按公允價值衡量之金融資產-非流動" in lbl
+            or "透過其他綜合損益按公允價值衡量之金融資產－非流動" in lbl
+            or "透過其他綜合損益按公允價值衡量之金融資產-非流動" in lbl
+        ):
+            for yq_k in (curr_yq, prev_yq):
+                out[yq_k]["bs_lt_equity_inv"] += _val_for(yq_k)
+        elif (
+            "按攤銷後成本衡量之金融資產－非流動" in lbl
+            or "按攤銷後成本衡量之金融資產-非流動" in lbl
+        ):
+            for yq_k in (curr_yq, prev_yq):
+                out[yq_k]["bs_amortized_nc"] += _val_for(yq_k)
+
+    if not in_nc or not found_nc_total:
+        return {}
+    res: Dict[str, Dict[str, float]] = {}
+    for yq_k in (curr_yq, prev_yq):
+        d = out[yq_k]
+        intang = d["bs_intangible"] if d["_has_intang"] > 0 else d["_gw_only"]
+        res[yq_k] = {
+            "bs_intangible": round(intang, 2),
+            "bs_lt_equity_inv": round(d["bs_lt_equity_inv"], 2),
+            "bs_amortized_nc": round(d["bs_amortized_nc"], 2),
+        }
+    return res
+
+
+def verify_ch22_candidates_in_db(db_path: str = DB_PATH) -> int:
+    """
+    Stage-2 official MOPS ajax_t164sb03 verification for Stage-1 Ch.22 INTANGIBLE_SURGE candidates.
+    Updates quarterly_financials with exact intangible, equity-investment, and amortized-cost NC figures.
+    """
+    t0 = time.time()
+    conn = sqlite3.connect(db_path)
+    init_db(conn)
+    conn.row_factory = sqlite3.Row
+    row_max = conn.execute(
+        "SELECT MAX(yq) AS myq FROM quarterly_financials WHERE noncurrent_assets IS NOT NULL"
+    ).fetchone()
+    if not row_max or not row_max["myq"]:
+        conn.close()
+        return 0
+    curr_yq = str(row_max["myq"])
+    curr_yr = int(curr_yq[:4])
+    q_num = int(curr_yq[-1])
+    prev_yq = f"{curr_yr - 1}Q{q_num}"
+    roc_yr = curr_yr - 1911
+
+    q_curr = {
+        r["stock_id"]: dict(r)
+        for r in conn.execute("SELECT * FROM quarterly_financials WHERE yq = ? AND noncurrent_assets IS NOT NULL", (curr_yq,)).fetchall()
+    }
+    q_prev = {
+        r["stock_id"]: dict(r)
+        for r in conn.execute("SELECT * FROM quarterly_financials WHERE yq = ? AND noncurrent_assets IS NOT NULL", (prev_yq,)).fetchall()
+    }
+
+    def _est_non_ppe(qr: Optional[dict]) -> Optional[float]:
+        if not qr:
+            return None
+        nca, eq, lt_r = qr.get("noncurrent_assets"), qr.get("total_equity"), qr.get("lt_capital_ppe_ratio")
+        ncl = qr.get("noncurrent_liab") or 0.0
+        if nca is not None and eq is not None and lt_r and lt_r > 0:
+            ppe = (eq + ncl) / (lt_r / 100.0)
+            return max(0.0, nca - ppe)
+        return None
+
+    candidates = []
+    for sid, r_now in sorted(q_curr.items()):
+        r_old = q_prev.get(sid)
+        if not r_old:
+            continue
+        if r_now.get("bs_detail_checked") == 1 and r_old.get("bs_detail_checked") == 1:
+            continue
+        cap_now = r_now.get("common_stock")
+        n1, n0 = _est_non_ppe(r_now), _est_non_ppe(r_old)
+        if n1 is not None and n0 and n0 > 0 and cap_now and cap_now > 0:
+            if (n1 / cap_now >= 2.0) and ((n1 - n0) / n0 >= 0.40):
+                candidates.append(sid)
+
+    if not candidates:
+        print(f"[Ch.22] No unchecked Stage-1 candidates for {curr_yq}/{prev_yq}.", flush=True)
+        conn.close()
+        return 0
+
+    print(f"[Ch.22] Verifying {len(candidates)} Stage-1 candidates via official MOPS ajax_t164sb03 ({curr_yq} vs {prev_yq})...", flush=True)
+    tl = threading.local()
+
+    def _worker(sid: str):
+        if not hasattr(tl, "sess"):
+            tl.sess = make_session()
+        return sid, fetch_mops_bs_detail_single(tl.sess, sid, roc_yr, q_num)
+
+    updates = []
+    ok_cnt = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        for sid, res_map in ex.map(_worker, candidates):
+            if res_map and curr_yq in res_map and prev_yq in res_map:
+                ok_cnt += 1
+                for yq_k in (curr_yq, prev_yq):
+                    d = res_map[yq_k]
+                    updates.append((
+                        d["bs_intangible"],
+                        d["bs_lt_equity_inv"],
+                        d["bs_amortized_nc"],
+                        1,
+                        sid,
+                        yq_k,
+                    ))
+
+    if updates:
+        conn.executemany(
+            """
+            UPDATE quarterly_financials
+            SET bs_intangible = ?, bs_lt_equity_inv = ?, bs_amortized_nc = ?, bs_detail_checked = ?
+            WHERE stock_id = ? AND yq = ?
+            """,
+            updates,
+        )
+        conn.commit()
+    conn.close()
+    print(f"[Ch.22] Verified {ok_cnt}/{len(candidates)} candidates in {time.time() - t0:.1f}s.", flush=True)
+    return ok_cnt
+
+
 if __name__ == "__main__":
-    main()
+    if "--verify-ch22" in sys.argv:
+        verify_ch22_candidates_in_db(DB_PATH)
+    else:
+        main()

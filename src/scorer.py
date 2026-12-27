@@ -733,7 +733,48 @@ def evaluate_ch22_23_warnings(q_all: List[dict], cfg: dict) -> List[Dict[str, st
 
     nppe_now, ppe_now = est_non_ppe(latest)
     nppe_old, _ = est_non_ppe(prev_yr_q) if prev_yr_q else (None, None)
-    if nppe_now is not None and cap_now and cap_now > 0:
+    if (
+        cap_now and cap_now > 0
+        and latest.get("bs_detail_checked") == 1
+        and prev_yr_q and prev_yr_q.get("bs_detail_checked") == 1
+    ):
+        i_now = float(latest.get("bs_intangible") or 0.0)
+        i_old = float(prev_yr_q.get("bs_intangible") or 0.0)
+        e_now = float(latest.get("bs_lt_equity_inv") or 0.0)
+        e_old = float(prev_yr_q.get("bs_lt_equity_inv") or 0.0)
+        risk_now = i_now + e_now
+        risk_old = i_old + e_old
+
+        intang_hit = (
+            (i_now / cap_now >= 0.50)
+            and ((i_now - i_old) / cap_now >= 0.25)
+            and (i_old <= 0 or (i_now - i_old) / i_old >= 0.40)
+        )
+        eqinv_hit = (
+            (e_now / cap_now >= 1.50)
+            and e_old > 0
+            and ((e_now - e_old) / e_old >= 0.40)
+        )
+        combo_hit = (
+            (risk_now / cap_now >= 2.0)
+            and risk_old > 0
+            and ((risk_now - risk_old) / risk_old >= 0.40)
+        )
+        if intang_hit or eqinv_hit or combo_hit:
+            parts = []
+            if intang_hit or (i_now / cap_now >= 0.30 and i_now > i_old):
+                yoy_txt = f"年增 +{(i_now - i_old) / i_old * 100:.1f}%" if i_old > 0 else "由零暴增"
+                parts.append(f"無形資產（含商譽）達股本 {i_now / cap_now * 100:.0f}%（{yoy_txt}）")
+            if eqinv_hit or (e_now / cap_now >= 0.50 and e_now > e_old):
+                yoy_txt = f"年增 +{(e_now - e_old) / e_old * 100:.1f}%" if e_old > 0 else "由零暴增"
+                parts.append(f"非流動權益投資達股本 {e_now / cap_now * 100:.0f}%（{yoy_txt}）")
+            detail_msg = "、".join(parts) if parts else f"高風險長期資產合計達股本 {risk_now / cap_now * 100:.0f}%"
+            warnings.append({
+                "code": "INTANGIBLE_SURGE",
+                "title": "無形資產／股權長投暴增（Ch.22 官方細項複核）",
+                "detail": f"{detail_msg}；已排除按攤銷後成本衡量之金融資產（長天期定存／存單）、使用權資產與遞延所得稅資產，建議檢視併購商譽或轉投資明細",
+            })
+    elif nppe_now is not None and cap_now and cap_now > 0:
         cap_ratio = nppe_now / cap_now
         if cap_ratio >= 2.0 and nppe_old and nppe_old > 0 and ((nppe_now - nppe_old) / nppe_old >= 0.40):
             surge = (nppe_now - nppe_old) / nppe_old * 100.0
@@ -823,7 +864,8 @@ def build_checkpoints(latest_ym: str, latest_yq: str, count: int = 12) -> List[T
 def _compute_trimmed_pe_band(valid_rows: List[dict], trim_outliers: bool = True) -> Tuple[Optional[float], Optional[float], set, set]:
     """
     Compute trimmed average PE_Low and PE_High from valid positive-EPS annual rows.
-    Reproduces PDF p.13 where single-year extreme P/E spikes (e.g. 26.46x vs ~18.5x) are crossed out.
+    Reproduces PDF p.13 where single-year extreme P/E spikes (e.g. 26.46x vs ~18.5x) are crossed out,
+    and symmetrically trims extreme micro-EPS spikes on PE_Low while guarding against inverted bands.
     Returns (pe_low_avg, pe_high_avg, trimmed_low_years, trimmed_high_years).
     """
     if len(valid_rows) < 2:
@@ -841,17 +883,36 @@ def _compute_trimmed_pe_band(valid_rows: List[dict], trim_outliers: bool = True)
         elif len(by_hi) == 3 and by_hi[-1]["pe_high"] > med_hi * 1.35:
             trim_hi_yrs.add(by_hi[-1]["year"])
 
-        if len(by_lo) >= 4 and by_lo[0]["pe_low"] < by_lo[1]["pe_low"] * 0.65:
+        med_lo = float(statistics.median([r["pe_low"] for r in by_lo]))
+        if len(by_lo) >= 4 and (
+            by_lo[-1]["pe_low"] > med_lo * 1.35
+            or (by_lo[-1]["year"] in trim_hi_yrs and by_lo[-1]["pe_low"] > med_lo * 1.30)
+        ):
+            trim_lo_yrs.add(by_lo[-1]["year"])
+        elif len(by_lo) == 3 and by_lo[-1]["pe_low"] > med_lo * 1.45:
+            trim_lo_yrs.add(by_lo[-1]["year"])
+
+        if len(by_lo) - len(trim_lo_yrs) >= 4 and by_lo[0]["pe_low"] < by_lo[1]["pe_low"] * 0.65:
             trim_lo_yrs.add(by_lo[0]["year"])
 
     use_hi = [r["pe_high"] for r in by_hi if r["year"] not in trim_hi_yrs]
     use_lo = [r["pe_low"] for r in by_lo if r["year"] not in trim_lo_yrs]
-    return (
-        round(sum(use_lo) / len(use_lo), 2),
-        round(sum(use_hi) / len(use_hi), 2),
-        trim_lo_yrs,
-        trim_hi_yrs,
-    )
+    pe_lo_avg = round(sum(use_lo) / len(use_lo), 2)
+    pe_hi_avg = round(sum(use_hi) / len(use_hi), 2)
+
+    if pe_lo_avg >= pe_hi_avg:
+        union_trim = trim_hi_yrs | trim_lo_yrs
+        sym_rows = [r for r in valid_rows if r["year"] not in union_trim]
+        if len(sym_rows) >= 2:
+            sym_lo = round(sum(r["pe_low"] for r in sym_rows) / len(sym_rows), 2)
+            sym_hi = round(sum(r["pe_high"] for r in sym_rows) / len(sym_rows), 2)
+            if sym_lo < sym_hi:
+                return sym_lo, sym_hi, union_trim, union_trim
+        med_lo_f = round(float(statistics.median([r["pe_low"] for r in by_lo])), 2)
+        med_hi_f = round(float(statistics.median([r["pe_high"] for r in by_hi])), 2)
+        return med_lo_f, med_hi_f, trim_lo_yrs, trim_hi_yrs
+
+    return pe_lo_avg, pe_hi_avg, trim_lo_yrs, trim_hi_yrs
 
 
 def evaluate_valuation(
@@ -1197,32 +1258,38 @@ def evaluate_valuation(
             reward_risk = 0.0
         favorable_rr = bool(upside_pct > risk_abs)
 
-        if band_pos_pct <= 33.0:
+        trough_pe_warning = bool(band_pos_pct < -50.0 or upside_pct >= 100.0)
+        if trough_pe_warning:
+            zone = "EXTREME_LOW"
+            zone_label = "遠低於合理低點 L（低基期PE失真，慎防錯覺）"
+        elif band_pos_pct <= 33.0:
             zone = "CHEAP"
-            zone_label = "便宜區（報酬>風險2倍）"
+            zone_label = "靠近合理低點 L（真正便宜區）"
         elif band_pos_pct <= 50.0:
             zone = "FAIR_LOW"
-            zone_label = "合理偏低（報酬>風險）"
+            zone_label = "合理偏低（低於 L～H 中線）"
         elif band_pos_pct <= 67.0:
             zone = "FAIR_MID"
-            zone_label = "合理中段"
+            zone_label = "合理中段（L～H 中間）"
         elif band_pos_pct <= 100.0:
             zone = "NEAR_HIGH"
-            zone_label = "歷史偏高區"
+            zone_label = "靠近合理高點 H（穩健強勢區）"
         else:
             zone = "RERATING_OR_HOT"
             if investable and (rev_tracking == "BEAT" or margin_tracking == "BEAT"):
-                zone_label = "突破上緣（業績重估期）"
+                zone_label = "超過合理高點 H（業績重估期）"
             else:
-                zone_label = "突破上緣（留意追高）"
+                zone_label = "超過合理高點 H（留意追高風險）"
+    else:
+        trough_pe_warning = False
 
     sweet_spot = bool(
         investable
         and confidence == "HIGH"
         and band_pos_pct is not None
-        and band_pos_pct <= 67.0
+        and -50.0 <= band_pos_pct <= 67.0
+        and not trough_pe_warning
     )
-    trough_pe_warning = bool(upside_pct is not None and upside_pct >= 100.0)
 
     # 7. Rolling 12-Checkpoint Historical Fair-Value Band & Price Trajectory (Zero Look-Ahead)
     val_history: List[Dict[str, Any]] = []
@@ -1345,7 +1412,10 @@ def evaluate_valuation(
                 tm_cp = round(0.5 * (tl_cp + th_cp), 2)
                 if px_cp and px_cp > 0 and th_cp > tl_cp + 0.01:
                     pos_cp = round((px_cp - tl_cp) / (th_cp - tl_cp) * 100.0, 1)
-                    if pos_cp <= 33.0:
+                    up_cp = (th_cp / px_cp - 1.0) * 100.0
+                    if pos_cp < -50.0 or up_cp >= 100.0:
+                        zone_cp = "EXTREME_LOW"
+                    elif pos_cp <= 33.0:
                         zone_cp = "CHEAP"
                     elif pos_cp <= 50.0:
                         zone_cp = "FAIR_LOW"

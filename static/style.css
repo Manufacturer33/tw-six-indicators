@@ -1590,10 +1590,21 @@ table.data-table thead .sticky-col {
   border: 1px solid transparent;
 }
 
+.zone-EXTREME_LOW {
+  background: #fef3c7;
+  color: #b45309;
+  border-color: #f59e0b;
+}
+
 .zone-CHEAP {
   background: var(--g-aa-bg);
   color: var(--g-aa-fg);
   border-color: var(--g-aa-bd);
+}
+
+.val-kpi-box.highlight-warn {
+  border-color: #f59e0b;
+  background: #fffbeb;
 }
 
 .zone-FAIR_LOW {

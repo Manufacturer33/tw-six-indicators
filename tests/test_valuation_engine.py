@@ -139,6 +139,25 @@ def test_pdf_p11_three_part_splicing_and_fulfillment() -> None:
     assert val["sweet_spot"] is True
 
 
+def test_5340_pe_low_outlier_symmetry() -> None:
+    # Exact 2021-2025 valid annual rows for 5340 建榮 (2023 EPS=0.13 excluded earlier)
+    # 2021: EPS 0.27 -> PE_L 105.93x, PE_H 188.15x (micro-EPS spike must be trimmed on BOTH sides!)
+    # 2022: EPS 0.43 -> PE_L 51.16x, PE_H 87.44x
+    # 2024: EPS 0.78 -> PE_L 46.28x, PE_H 86.15x
+    # 2025: EPS 1.19 -> PE_L 21.97x, PE_H 62.77x (normalized year must NOT be dropped!)
+    rows = [
+        {"year": 2021, "pe_low": 105.93, "pe_high": 188.15},
+        {"year": 2022, "pe_low": 51.16, "pe_high": 87.44},
+        {"year": 2024, "pe_low": 46.28, "pe_high": 86.15},
+        {"year": 2025, "pe_low": 21.97, "pe_high": 62.77},
+    ]
+    pe_lo, pe_hi, trim_lo, trim_hi = _compute_trimmed_pe_band(rows, trim_outliers=True)
+    assert 2021 in trim_hi and 2021 in trim_lo, f"Expected 2021 trimmed on both sides, got hi={trim_hi}, lo={trim_lo}"
+    assert 2025 not in trim_lo, f"Expected normalized 2025 low PE to be preserved, got lo={trim_lo}"
+    assert abs(pe_lo - 39.80) <= 0.05, f"Expected pe_lo ~39.80, got {pe_lo}"
+    assert abs(pe_hi - 78.79) <= 0.05, f"Expected pe_hi ~78.79, got {pe_hi}"
+
+
 def test_scored_market_payload_integrity() -> None:
     path = os.path.join(ROOT, "data", "scored_market.json")
     with open(path, encoding="utf-8") as f:
@@ -153,6 +172,37 @@ def test_scored_market_payload_integrity() -> None:
     assert sm["investable_strict_ge_32"] == 103
     actual_sweet = sum(1 for s in payload["stocks"] if (s.get("valuation") or {}).get("sweet_spot"))
     assert sm["sweet_spot_count"] == actual_sweet and actual_sweet > 0
+
+    # Zero inverted 5Y PE bands (pe_low_5y >= pe_high_5y) across entire market
+    inverted_pe = [
+        (s["stock_id"], s["valuation"]["pe_low_5y"], s["valuation"]["pe_high_5y"])
+        for s in payload["stocks"]
+        if (s.get("valuation") or {}).get("pe_low_5y") is not None
+        and (s.get("valuation") or {}).get("pe_high_5y") is not None
+        and s["valuation"]["pe_low_5y"] >= s["valuation"]["pe_high_5y"]
+    ]
+    assert inverted_pe == [], f"Found inverted 5Y PE bands: {inverted_pe[:5]}"
+
+    # 5340 建榮: symmetric trimming + EXTREME_LOW zone + never sweet_spot
+    s5340 = by_id["5340"]
+    v5340 = s5340["valuation"]
+    assert abs(v5340["pe_low_5y"] - 39.80) <= 0.05, f"5340 pe_low_5y={v5340['pe_low_5y']} != ~39.80"
+    assert v5340["zone"] == "EXTREME_LOW", f"5340 zone={v5340['zone']} != EXTREME_LOW"
+    assert v5340["sweet_spot"] is False
+
+    # 6863 永道-KY: Ch.22 false positive cleared after official ajax_t164sb03 verification
+    s6863 = by_id["6863"]
+    w6863 = [w for w in (s6863.get("aux_warnings") or []) if w.get("code") == "INTANGIBLE_SURGE"]
+    assert w6863 == [], f"6863 should not trigger INTANGIBLE_SURGE: {w6863}"
+
+    # EXTREME_LOW stocks never enter sweet_spot
+    ext_sweet = [
+        s["stock_id"]
+        for s in payload["stocks"]
+        if (s.get("valuation") or {}).get("zone") == "EXTREME_LOW"
+        and (s.get("valuation") or {}).get("sweet_spot")
+    ]
+    assert ext_sweet == [], f"EXTREME_LOW stocks must not be sweet_spot: {ext_sweet}"
 
     # 2330 TSMC + 12-period val_history consistency
     tsmc = by_id["2330"]
@@ -200,5 +250,6 @@ def test_scored_market_payload_integrity() -> None:
 if __name__ == "__main__":
     test_pdf_p13_pe_outlier_trimming()
     test_pdf_p11_three_part_splicing_and_fulfillment()
+    test_5340_pe_low_outlier_symmetry()
     test_scored_market_payload_integrity()
-    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, par-value scaling, 12-period val_history, guardrails)")
+    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, 5340 symmetry, 6863 Ch.22, par-value scaling, 12-period val_history, guardrails)")

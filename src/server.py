@@ -292,6 +292,7 @@ def api_market(
     min_score: Optional[float] = Query(None),
     min_upside: Optional[float] = Query(None),
     max_upside: Optional[float] = Query(None),
+    val_band: str = Query(""),
     investable_only: bool = Query(False),
     strict_only: bool = Query(False),
     sweet_spot_only: bool = Query(False),
@@ -307,6 +308,7 @@ def api_market(
     rows = []
     q_raw = q.strip()
     q_norm = norm_tw_name(q_raw)
+    vb = val_band.strip().lower()
 
     for s in STATE["payload"]["stocks"]:
         if s.get("is_financial"):
@@ -321,6 +323,18 @@ def api_market(
             continue
         if sweet_spot_only and not (s.get("valuation") or {}).get("sweet_spot"):
             continue
+        if vb:
+            vz = (s.get("valuation") or {}).get("zone", "NA")
+            if vb == "cheap" and vz != "CHEAP":
+                continue
+            elif vb == "below_mid" and vz not in ("CHEAP", "FAIR_LOW"):
+                continue
+            elif vb == "near_high" and vz != "NEAR_HIGH":
+                continue
+            elif vb == "above_high" and vz != "RERATING_OR_HOT":
+                continue
+            elif vb == "extreme_low" and vz != "EXTREME_LOW":
+                continue
         if min_upside is not None:
             up_v = (s.get("valuation") or {}).get("upside_pct")
             if up_v is None or up_v < min_upside:

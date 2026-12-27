@@ -144,12 +144,13 @@
             <button id="mk-chip-inv" class="chip-btn" type="button">值得投資 ≧ 3.0</button>
             <button id="mk-chip-strict" class="chip-btn" type="button">嚴格 ≧ 3.2</button>
             <button id="mk-chip-sweet" class="chip-btn" type="button" title="十年回測驗證：格局≧3.0 ＋ 高把握度（淨利率與現金流穩健）＋ 歷史本益比位階≦67%">★ 雙軸甜蜜點（位階≦67%）</button>
-            <select id="mk-min-upside" class="select-input" style="width:168px;flex:0 0 auto;" title="依目前股價距離預估合理高點價 H 的潛在漲幅篩選（十年回測顯示 20%～100% 區間準確度與報酬最佳，≧100% 多為景氣谷底微利 PE 幻覺）">
-              <option value="">不限上檔空間</option>
-              <option value="20-100">上檔 20%～100%（甜蜜區）</option>
-              <option value="20">上檔 ≧ 20%</option>
-              <option value="30">上檔 ≧ 30%</option>
-              <option value="50">上檔 ≧ 50%</option>
+            <select id="mk-val-band" class="select-input" style="width:205px;flex:0 0 auto;" title="統一以「現價相對於合理最低價 L 與合理最高價 H 的位置」篩選">
+              <option value="">不限現價位階（L～H）</option>
+              <option value="cheap">靠近低點 L（真正便宜區）</option>
+              <option value="below_mid">低於中線（便宜～偏低）</option>
+              <option value="near_high">靠近高點 H（穩健強勢區）</option>
+              <option value="above_high">超過高點 H（突破上緣）</option>
+              <option value="extreme_low">遠低於 L（低基期失真）</option>
             </select>
             <button id="mk-chip-noconst" class="chip-btn" type="button">排除營建業</button>
             <button id="mk-chip-noky" class="chip-btn" type="button">排除 KY 股</button>
@@ -165,9 +166,9 @@
                   <th>產業</th>
                   <th class="num sortable" data-sort="close_price">收盤價</th>
                   <th class="num sortable" data-sort="pe_ttm" title="近四季實際 EPS 計算之本益比">本益比</th>
-                  <th class="num sortable" data-sort="forward_pe" title="依預估全年 EPS 計算之預估本益比">預估PE</th>
-                  <th class="num sortable" data-sort="val_upside_pct" title="現價距離預估合理高點價 H 的潛在上檔空間">潛在上檔</th>
-                  <th class="center sortable" data-sort="val_pos_pct" title="現價在近5年去極端歷史本益比區間的位階（≦50%代表預期報酬>風險）">估值位階</th>
+                  <th class="num sortable" data-sort="forward_pe" title="現價 ÷ 預估全年 EPS 計算之預估本益比">預估PE</th>
+                  <th class="num sortable" data-sort="val_upside_pct" title="從現價漲至合理高點 H 的差距百分比（僅供參考，區間位置請以右欄 L～H 為準）">距高點H</th>
+                  <th class="center sortable" data-sort="val_pos_pct" title="現價相對於合理最低價 L 與合理最高價 H 的位置（≦50% 代表低於中線、遠低於 L 代表低基期 PE 失真）">現價位置</th>
                   <th class="num sortable" data-sort="avg_score">總分</th>
                   <th class="num sortable" data-sort="score_delta">較上期</th>
                   <th class="center sortable" data-sort="rev_yoy">營收</th>

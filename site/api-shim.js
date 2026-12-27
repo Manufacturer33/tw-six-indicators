@@ -248,6 +248,7 @@
     const minUpside = minUpsideRaw === null || minUpsideRaw === "" ? null : parseFloat(minUpsideRaw);
     const maxUpsideRaw = p.get("max_upside");
     const maxUpside = maxUpsideRaw === null || maxUpsideRaw === "" ? null : parseFloat(maxUpsideRaw);
+    const valBand = (p.get("val_band") || "").trim().toLowerCase();
     const f = {
       investable_only: truthy(p.get("investable_only")),
       strict_only: truthy(p.get("strict_only")),
@@ -270,6 +271,14 @@
       if (f.investable_only && !s.investable) continue;
       if (f.strict_only && !s.investable_strict) continue;
       if (f.sweet_spot_only && !((s.valuation || {}).sweet_spot)) continue;
+      if (valBand) {
+        const vz = (s.valuation || {}).zone || "NA";
+        if (valBand === "cheap" && vz !== "CHEAP") continue;
+        else if (valBand === "below_mid" && vz !== "CHEAP" && vz !== "FAIR_LOW") continue;
+        else if (valBand === "near_high" && vz !== "NEAR_HIGH") continue;
+        else if (valBand === "above_high" && vz !== "RERATING_OR_HOT") continue;
+        else if (valBand === "extreme_low" && vz !== "EXTREME_LOW") continue;
+      }
       if (minUpside !== null && !Number.isNaN(minUpside)) {
         const upV = (s.valuation || {}).upside_pct;
         if (upV === null || upV === undefined || upV < minUpside) continue;

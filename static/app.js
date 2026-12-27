@@ -39,7 +39,7 @@
       investable_only: false,
       strict_only: false,
       sweet_spot_only: false,
-      min_upside: "",
+      val_band: "",
       exclude_construction: false,
       exclude_ky: false,
       exclude_exempt: false,
@@ -420,11 +420,12 @@
     const z = zone || "NA";
     const lbl = label || "不適用";
     const shortMap = {
-      CHEAP: "便宜區",
-      FAIR_LOW: "合理偏低",
+      EXTREME_LOW: "遠低於L(失真)",
+      CHEAP: "靠近低點L",
+      FAIR_LOW: "低於中線",
       FAIR_MID: "合理中段",
-      NEAR_HIGH: "歷史偏高",
-      RERATING_OR_HOT: lbl.includes("重估") ? "業績重估" : "突破上緣",
+      NEAR_HIGH: "靠近高點H",
+      RERATING_OR_HOT: lbl.includes("重估") ? "業績重估(>H)" : "已超過H",
       NA: "不適用",
     };
     const txt = posPct !== null && posPct !== undefined && z !== "NA"
@@ -498,23 +499,26 @@
       const riskAbs = Math.abs(Math.min(0, downsidePct));
       rewardRisk = upsidePct > 0 ? (riskAbs >= 1.0 ? Number((upsidePct / riskAbs).toFixed(2)) : null) : 0.0;
 
-      if (bandPosPct <= 33) {
+      if (bandPosPct < -50 || upsidePct >= 100) {
+        zone = "EXTREME_LOW";
+        zoneLabel = "遠低於合理低點 L（低基期PE失真，慎防錯覺）";
+      } else if (bandPosPct <= 33) {
         zone = "CHEAP";
-        zoneLabel = "便宜區（報酬>風險2倍）";
+        zoneLabel = "靠近合理低點 L（真正便宜區）";
       } else if (bandPosPct <= 50) {
         zone = "FAIR_LOW";
-        zoneLabel = "合理偏低（預期報酬>風險）";
+        zoneLabel = "合理偏低（低於 L～H 中線）";
       } else if (bandPosPct <= 67) {
         zone = "FAIR_MID";
-        zoneLabel = "合理中段";
+        zoneLabel = "合理中段（L～H 中間）";
       } else if (bandPosPct <= 100) {
         zone = "NEAR_HIGH";
-        zoneLabel = "歷史偏高區";
+        zoneLabel = "靠近合理高點 H（穩健強勢區）";
       } else {
         zone = "RERATING_OR_HOT";
         zoneLabel = (s.investable && (v.rev_tracking === "BEAT" || v.margin_tracking === "BEAT"))
-          ? "突破上緣（業績重估期）"
-          : "突破上緣（留意追高風險）";
+          ? "超過合理高點 H（業績重估期）"
+          : "超過合理高點 H（留意追高風險）";
       }
     }
 
@@ -904,18 +908,20 @@
           </div>
         </div>
         <div class="val-kpi-box">
-          <div class="val-kpi-label">${lv.targetYear}E 預估本益比</div>
+          <div class="val-kpi-label">${lv.targetYear}E 現價對應預估 PE</div>
           <div class="val-kpi-main">${lv.forwardPe !== null ? `${lv.forwardPe.toFixed(1)}x` : "—"}</div>
           <div class="val-kpi-sub">
-            近四季 PE ${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"} · 歷史區間 ${lv.peLow && lv.peHigh ? `${lv.peLow.toFixed(1)}~${lv.peHigh.toFixed(1)}x` : "—"}
+            現價 ${fmtPrice(s.close_price)} ÷ EPS ${lv.estEps.toFixed(2)} · 近四季 PE ${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}
           </div>
         </div>
-        <div class="val-kpi-box ${lv.bandPosPct !== null && lv.bandPosPct <= 50 ? "highlight-good" : ""}">
+        <div class="val-kpi-box ${lv.zone === "CHEAP" || lv.zone === "FAIR_LOW" ? "highlight-good" : (lv.zone === "EXTREME_LOW" ? "highlight-warn" : "")}">
           <div class="val-kpi-label">推估合理高低價區間</div>
           <div class="val-kpi-main" style="font-size:18.5px;">${lv.targetLow !== null ? `${fmtPrice(lv.targetLow)} ～ ${fmtPrice(lv.targetHigh)}` : "—"}</div>
-          <div class="val-kpi-sub">${esc(lv.zoneLabel)}</div>
+          <div class="val-kpi-sub">
+            ${lv.peLow && lv.peHigh ? `EPS ${lv.estEps.toFixed(2)} × 歷史PE ${lv.peLow.toFixed(1)}~${lv.peHigh.toFixed(1)}x · ` : ""}${esc(lv.zoneLabel)}
+          </div>
         </div>
-        <div class="val-kpi-box ${lv.upsidePct !== null && lv.downsidePct !== null && lv.upsidePct > Math.abs(Math.min(0, lv.downsidePct)) ? "highlight-good" : ""}">
+        <div class="val-kpi-box ${lv.zone !== "EXTREME_LOW" && lv.upsidePct !== null && lv.downsidePct !== null && lv.upsidePct > Math.abs(Math.min(0, lv.downsidePct)) ? "highlight-good" : ""}">
           <div class="val-kpi-label">潛在報酬 vs 下檔風險</div>
           <div class="val-kpi-main" style="font-size:18px;">
             ${lv.upsidePct !== null ? `<span style="color:${lv.upsidePct >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${lv.upsidePct >= 0 ? "+" : ""}${lv.upsidePct.toFixed(1)}%</span> <span style="color:var(--text-light);font-weight:400;">/</span> <span style="color:${lv.downsidePct < 0 ? "var(--g-c-fg)" : "var(--g-aa-fg)"};">${lv.downsidePct >= 0 ? "+" : ""}${lv.downsidePct.toFixed(1)}%</span>` : "—"}
@@ -925,9 +931,9 @@
       </div>
 
       ${gaugeHtml}
-      ${lv.upsidePct !== null && lv.upsidePct >= 100 ? `
+      ${lv.zone === "EXTREME_LOW" ? `
       <div class="val-mirage-warn">
-        <strong>⚠ 景氣谷底微利膨脹歷史 PE 提醒：</strong>目前推估潛在上檔達 <strong>+${lv.upsidePct.toFixed(1)}%（≧100%）</strong>。十年回測顯示，通過六大指標但推估上檔 ≧ 100% 的標的，多因過去景氣谷底微利年度拉高歷史本益比區間，12 個月高檔交待率僅 <code>5.7%</code>；建議切換「近 3 年 PE」或於下方微調高點本益比 H 複核。
+        <strong>⚠ 遠低於合理低點 L（低基期 PE 失真提醒）：</strong>目前股價相較推估合理高低價區間屬於 <strong>遠低於 L／距高點 H 差距 ≧ 100%</strong>。十年回測顯示，通過六大指標但遠低於合理低點 L 的標的，多因過去景氣谷底微利年度拉高歷史本益比區間（各週期 αEW 皆為負值）；建議切換「近 3 年 PE」或於下方微調歷史高低本益比複核。
       </div>` : ""}
 
       <div class="val-split-grid">
@@ -1044,9 +1050,10 @@
       ${renderValuationHistoryBlock(v, state.valHistoryMode)}
 
       <div class="val-audit-note">
-        <strong>十年歷史回測實證須知（2018–2026，7,403 筆合格觀察點／2,326 筆完整交易）：</strong>
-        ① <strong>六大指標提供可預測性前提</strong>：全市場年中 EPS 預估誤差中位數 <code>25.1%</code>（營建業 <code>43.0%</code>）；通過<strong>《格局 ≧ 3.0 無 C》＋高把握度</strong>後驟降至 <strong><code>11.6%</code></strong>。
-        ② <strong>偏低與偏高的事後準確度</strong>：排除極端谷底 PE 幻覺後，高把握度<strong>真正便宜區（位階 -50%～33%）</strong>12 個月平均報酬達 <strong><code>+24.5%</code></strong>（真實交易勝率 <code>55.6%</code>、獲利因子 <code>2.81</code>、回撤最小）；<strong>合理偏低區（33%～50%）</strong>12 個月內漲回中線命中率達 <strong><code>88.1%</code></strong>。反之<strong>突破上緣（&gt;100%）</strong>有 <code>51.2%</code> 機率經歷 20% 以上震盪，且分裂為「<strong>業績超乎預期</strong>（單筆淨均值 <code>+7.14%</code> 重估主升段）」與「<strong>無業績驚喜</strong>（單筆僅 <code>+0.60%</code> 追高陷阱）」。
+        <strong>十年歷史回測實證須知（2018–2026，7,403 筆合格觀察點／統一以「現價 vs 合理高低價 L～H」判讀）：</strong>
+        ① <strong>六大指標提供可預測性前提</strong>：通過<strong>《格局 ≧ 3.0 無 C》＋高把握度</strong>後，年中 EPS 預估誤差中位數大幅下降。
+        ② <strong>避開兩端陷阱</strong>：<strong>遠低於合理低點 L（低基期 PE 失真）</strong>在 1–3 個月及 IS／OOS 四組切分中超額報酬皆為負值；<strong>超過合理高點 H</strong> 須區分「<strong>業績超乎預期</strong>」與「<strong>無驚喜追高</strong>」，且回撤風險顯著偏高。
+        ③ <strong>短線 1–3 個月 vs 中線 6–12 個月</strong>：高把握度且<strong>靠近合理低點 L（真正便宜區）</strong>具備最低回撤與最強樣本外表現；<strong>靠近合理高點 H（穩健強勢區）</strong>在 1–3 個月勝率亦佳；<strong>低於中線</strong>則適合 6–12 個月估值修復。
       </div>
     `;
   }
@@ -2018,26 +2025,18 @@
       </div>`;
   }
 
-  function parseUpsideBounds(val) {
-    if (!val) return { min_upside: "", max_upside: "" };
-    if (val === "20-100") return { min_upside: "20", max_upside: "100" };
-    return { min_upside: String(val), max_upside: "" };
-  }
-
   async function loadMarketTable() {
     const m = state.market;
     const tbody = document.getElementById("mk-tbody");
     tbody.innerHTML = `<tr><td colspan="17" class="center" style="padding:28px;"><span class="spinner"></span> 載入中…</td></tr>`;
 
-    const ub = parseUpsideBounds(m.min_upside);
     const qs = new URLSearchParams({
       q: m.q,
       industry: m.industry,
       investable_only: String(m.investable_only),
       strict_only: String(m.strict_only),
       sweet_spot_only: String(m.sweet_spot_only),
-      min_upside: ub.min_upside,
-      max_upside: ub.max_upside,
+      val_band: m.val_band || "",
       exclude_construction: String(m.exclude_construction),
       exclude_ky: String(m.exclude_ky),
       exclude_exempt: String(m.exclude_exempt),
@@ -2062,7 +2061,7 @@
           : `<span class="tag">${!s.gates.no_zero_item ? "含0" : (!s.gates.no_drop_03 ? "驟降" : "未達")}</span>`;
         const upv = s.val_upside_pct;
         const upCell = upv !== null && upv !== undefined
-          ? `<span style="font-weight:700;color:${upv >= 20 && upv <= 100 ? "var(--g-aa-fg)" : (upv > 100 ? "#b45309" : (upv < 0 ? "var(--g-c-fg)" : "var(--text)"))};" title="${upv > 100 ? "上檔≧100%，留意是否為過去景氣谷底微利推高歷史PE" : ""}">${upv >= 0 ? "+" : ""}${fmtNum(upv, 1)}%</span>`
+          ? `<span style="font-weight:700;color:${s.val_zone === "EXTREME_LOW" || upv >= 100 ? "#b45309" : (upv < 0 ? "var(--g-c-fg)" : (s.val_zone === "CHEAP" || s.val_zone === "FAIR_LOW" ? "var(--g-aa-fg)" : "var(--text)"))};" title="${s.val_zone === "EXTREME_LOW" || upv >= 100 ? "遠低於 L／距高點 H 差距≧100%，留意低基期 PE 失真" : "從現價漲至合理高點 H 的差距"}">${upv >= 0 ? "+" : ""}${fmtNum(upv, 1)}%</span>`
           : "—";
         return `
           <tr>
@@ -2164,15 +2163,13 @@
 
   async function exportMarketCsv() {
     const m = state.market;
-    const ub = parseUpsideBounds(m.min_upside);
     const qs = new URLSearchParams({
       q: m.q,
       industry: m.industry,
       investable_only: String(m.investable_only),
       strict_only: String(m.strict_only),
       sweet_spot_only: String(m.sweet_spot_only),
-      min_upside: ub.min_upside,
-      max_upside: ub.max_upside,
+      val_band: m.val_band || "",
       exclude_construction: String(m.exclude_construction),
       exclude_ky: String(m.exclude_ky),
       exclude_exempt: String(m.exclude_exempt),
@@ -2185,7 +2182,7 @@
     const data = await r.json();
     const header = [
       "代號", "名稱", "產業", "市場", "收盤價", "本益比", "近四季EPS",
-      "預估EPS", "預估本益比", "潛在上檔%", "估值位階%", "估值區間", "雙軸甜蜜點",
+      "預估EPS", "預估本益比", "距高點H%", "現價位置%", "現價區間", "雙軸甜蜜點",
       "平均總分", "較上期", "營收", "營益率", "稅後淨利YoY", "EPS評等", "存貨周轉", "自由現金流", "通過門檻",
     ];
     const lines = [header.join(",")];
@@ -2233,12 +2230,15 @@
       loadMarketTable();
     });
 
-    const upsideSelect = document.getElementById("mk-min-upside");
-    if (upsideSelect) {
-      upsideSelect.addEventListener("change", (e) => {
-        state.market.min_upside = e.target.value;
-        if (e.target.value) {
-          state.market.sort = "val_upside_pct";
+    const valBandSelect = document.getElementById("mk-val-band");
+    if (valBandSelect) {
+      valBandSelect.addEventListener("change", (e) => {
+        state.market.val_band = e.target.value;
+        if (e.target.value === "cheap" || e.target.value === "below_mid") {
+          state.market.sort = "val_pos_pct";
+          state.market.order = "asc";
+        } else if (e.target.value) {
+          state.market.sort = "avg_score";
           state.market.order = "desc";
         }
         state.market.page = 1;
