@@ -171,6 +171,8 @@ free_cash_flow:
 
 auxiliary_warnings_ch22_23:
   capital_dilution_yoy_pct: 5.0
+  capital_dilution_3y_pct: 15.0
+  ar_turnover_2q_cum_drop: 0.20
   non_op_to_pretax_ratio: 0.40
   non_ppe_noncurrent_to_capital_ratio: 2.0
   non_ppe_noncurrent_yoy_surge: 0.40

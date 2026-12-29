@@ -1973,3 +1973,82 @@ table.data-table thead .sticky-col {
   }
 }
 
+/* Freedom Books (講堂 × 世界) Financial Quality Card */
+.fb-card {
+  margin-top: 16px;
+}
+
+.fb-kpi-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.fb-kpi-tile {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+}
+
+.fb-kpi-tile.good {
+  background: #f2fbf7;
+  border-color: var(--g-aa-bd);
+}
+
+.fb-kpi-tile.warn {
+  background: #fff8eb;
+  border-color: #f59e0b;
+}
+
+.fb-kpi-tile.bad {
+  background: #fff1f2;
+  border-color: var(--g-c-bd);
+}
+
+.fb-kpi-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.fb-kpi-val {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--navy);
+  margin: 2px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.fb-kpi-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.fb-table {
+  font-size: 11.5px;
+}
+
+.fb-table th,
+.fb-table td {
+  padding: 6px 6px;
+}
+
+.fb-note {
+  margin-top: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+}
+
+@media (max-width: 640px) {
+  .fb-kpi-mini-grid {
+    grid-template-columns: 1fr;
+  }
+}

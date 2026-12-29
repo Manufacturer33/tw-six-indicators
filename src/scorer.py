@@ -661,14 +661,39 @@ def evaluate_snapshot(
             {
                 "yq": q["yq"],
                 "rev_m": round(q["revenue"] / 1000.0, 1) if q.get("revenue") is not None else None,
+                "gross_margin": (
+                    round(q["gross_profit"] / q["revenue"] * 100.0, 2)
+                    if (q.get("gross_profit") is not None and q.get("revenue") and q["revenue"] > 0)
+                    else None
+                ),
                 "op_margin": round(q["op_margin"], 2) if q.get("op_margin") is not None else None,
+                "net_margin": (
+                    round(q["net_income"] / q["revenue"] * 100.0, 2)
+                    if (q.get("net_income") is not None and q.get("revenue") and q["revenue"] > 0)
+                    else None
+                ),
                 "ni_m": round(q["net_income"] / 1000.0, 1) if q.get("net_income") is not None else None,
                 "ni_yoy": round(q["ni_yoy_pct"], 2) if q.get("ni_yoy_pct") is not None else None,
                 "eps": round(q["eps"], 2) if q.get("eps") is not None else None,
                 "inv_turnover": round(q["inv_turnover"], 2) if q.get("inv_turnover") is not None else None,
+                "inv_to_rev_pct": (
+                    round((q["cogs"] / q["inv_turnover"]) / q["revenue"] * 100.0, 2)
+                    if (
+                        q.get("inv_turnover")
+                        and q["inv_turnover"] > 0
+                        and q.get("cogs") is not None
+                        and q.get("revenue")
+                        and q["revenue"] > 0
+                    )
+                    else (0.0 if ind_inv["grade"] == "不評分" and (q.get("inv_turnover") in (None, 0)) else None)
+                ),
+                "ar_turnover": round(q["ar_turnover"], 2) if q.get("ar_turnover") is not None else None,
+                "ar_days": round(q["ar_days"], 1) if q.get("ar_days") is not None else None,
                 "ocf_m": round(q["op_cashflow"] / 1000.0, 1) if q.get("op_cashflow") is not None else None,
                 "icf_m": round(q["inv_cashflow"] / 1000.0, 1) if q.get("inv_cashflow") is not None else None,
                 "fcf_m": round(q["fcf"] / 1000.0, 1) if q.get("fcf") is not None else None,
+                "fincf_m": round(q["fin_cashflow"] / 1000.0, 1) if q.get("fin_cashflow") is not None else None,
+                "debt_ratio": round(q["debt_ratio"], 1) if q.get("debt_ratio") is not None else None,
             }
             for q in q6
         ],
@@ -677,26 +702,48 @@ def evaluate_snapshot(
 
 def evaluate_ch22_23_warnings(q_all: List[dict], cfg: dict) -> List[Dict[str, str]]:
     """
-    Evaluate Chapter 22–23 four auxiliary red-flag checks (does NOT alter base 6-indicator score).
+    Evaluate Chapter 22–23 four auxiliary red-flag checks plus four validated
+    《財務自由的講堂 × 世界》checks (display-only; does NOT alter base 6-indicator
+    score or existing valuation confidence / sweet-spot codes).
     """
     warnings = []
     if len(q_all) < 4:
         return warnings
+    aux_cfg = cfg.get("auxiliary_warnings_ch22_23", {})
+    dil_1y_thr = float(aux_cfg.get("capital_dilution_yoy_pct", 5.0))
+    dil_3y_thr = float(aux_cfg.get("capital_dilution_3y_pct", 15.0))
+    ar_drop_thr = float(aux_cfg.get("ar_turnover_2q_cum_drop", 0.20))
+
     q4 = q_all[-4:]
     latest = q_all[-1]
-    prev_yr_q = next((q for q in q_all if q["yq"] == f"{int(latest['yq'][:4])-1}{latest['yq'][4:]}"), None)
+    q_by_yq = {q["yq"]: q for q in q_all}
+    lat_yr = int(latest["yq"][:4])
+    lat_qn = latest["yq"][4:]
+    prev_yr_q = q_by_yq.get(f"{lat_yr - 1}{lat_qn}")
+    prev_3yr_q = q_by_yq.get(f"{lat_yr - 3}{lat_qn}")
 
-    # 1. Ch.22(二) 股本膨脹 / 現增稀釋警示 (>5% YoY)
+    # 1. Ch.22(二) 股本膨脹 / 現增稀釋警示 (>5% YoY) + 《講堂》三年累積膨脹 (>15%)
     cap_now = latest.get("common_stock")
     cap_old = prev_yr_q.get("common_stock") if prev_yr_q else None
+    cap_3y = prev_3yr_q.get("common_stock") if prev_3yr_q else None
+    dil_3y = ((cap_now - cap_3y) / cap_3y * 100.0) if (cap_now and cap_3y and cap_3y > 0) else None
+    fired_dil_1y = False
     if cap_now and cap_old and cap_old > 0:
         cap_growth = (cap_now - cap_old) / cap_old * 100.0
-        if cap_growth > 5.0:
+        if cap_growth > dil_1y_thr:
+            fired_dil_1y = True
+            d3_note = f"（近三年累計 {dil_3y:+.1f}%）" if dil_3y is not None else ""
             warnings.append({
                 "code": "CAPITAL_DILUTION",
                 "title": "股本膨脹警示（Ch.22 現增／稀釋）",
-                "detail": f"最新股本較去年同期膨脹 +{cap_growth:.1f}%（>5%），留意現金增資、可轉債轉換或配股稀釋效應",
+                "detail": f"最新股本較去年同期膨脹 +{cap_growth:.1f}%（>{dil_1y_thr:.0f}%）{d3_note}，留意現金增資、可轉債轉換或配股稀釋效應",
             })
+    if not fired_dil_1y and dil_3y is not None and dil_3y > dil_3y_thr:
+        warnings.append({
+            "code": "CAPITAL_DILUTION_3Y",
+            "title": "三年股本累積膨脹警示（《講堂》股本稀釋）",
+            "detail": f"近一年股本增幅雖未逾 {dil_1y_thr:.0f}%，但近三年累計股本已膨脹 +{dil_3y:.1f}%（>{dil_3y_thr:.0f}%），留意可轉債分批轉換或多次增資對 EPS 的長期稀釋",
+        })
 
     # 2. Ch.22(三) 業外收支占比過高警示
     non_ops = [q.get("non_op_income") for q in q4 if q.get("non_op_income") is not None]
@@ -784,9 +831,27 @@ def evaluate_ch22_23_warnings(q_all: List[dict], cfg: dict) -> List[Dict[str, st
                 "detail": f"非廠房非流動資產（含商譽／無形資產／長投）達股本 {cap_ratio*100:.0f}% 且年增 +{surge:.1f}%，建議人工檢視併購商譽或長投明細",
             })
 
-    # 4. Ch.23 重資產但營業現金流低於淨利（折舊攤提與盈餘品質檢視）
+    # 4. 《世界》全產業盈餘含金量警示（帳面獲利但近四季 OCF <= 0）
+    #    若已觸發此警示，則略過 Ch.23 重資產低含金量以避免重複提示
     ocfs = [q.get("op_cashflow") for q in q4 if q.get("op_cashflow") is not None]
-    if ppe_now and cap_now and cap_now > 0 and (ppe_now / cap_now >= 1.0) and len(ocfs) == 4 and len(nis) == 4:
+    fired_paper_profit = False
+    if len(ocfs) == 4 and len(nis) == 4 and sum(nis) > 0 and sum(ocfs) <= 0:
+        fired_paper_profit = True
+        warnings.append({
+            "code": "PAPER_PROFIT_OCF",
+            "title": "帳面獲利但營業現金流為負（《世界》盈餘含金量）",
+            "detail": (
+                f"近四季累計稅後淨利為正（+{sum(nis)/1000.0:,.1f} 百萬元），但近四季營業活動淨現金流為 "
+                f"{sum(ocfs)/1000.0:,.1f} 百萬元（≦0），留意應收帳款或存貨積壓導致紙上富貴"
+            ),
+        })
+
+    # 5. Ch.23 重資產但營業現金流低於淨利（折舊攤提與盈餘品質檢視）
+    if (
+        not fired_paper_profit
+        and ppe_now and cap_now and cap_now > 0 and (ppe_now / cap_now >= 1.0)
+        and len(ocfs) == 4 and len(nis) == 4
+    ):
         sum_ni = sum(nis)
         sum_ocf = sum(ocfs)
         if sum_ni > 0 and (sum_ocf / sum_ni < 0.70):
@@ -795,6 +860,41 @@ def evaluate_ch22_23_warnings(q_all: List[dict], cfg: dict) -> List[Dict[str, st
                 "code": "CASH_DEPRECIATION_CHECK",
                 "title": "重資產盈餘含金量偏低（Ch.23 折舊年限／現金流檢視）",
                 "detail": f"不動產廠房設備大於股本，但近四季營業現金流僅為稅後淨利的 {cf_ratio:.0f}%（<70%），建議檢視折舊攤提年限與應收帳款",
+            })
+
+    # 6. 《講堂》應收帳款週轉率連兩季下滑且累計跌幅 >= 20%（掠奪者之指標）
+    ar2, ar3, ar4 = q4[-3].get("ar_turnover"), q4[-2].get("ar_turnover"), q4[-1].get("ar_turnover")
+    if ar2 is not None and ar3 is not None and ar4 is not None and ar2 > 0:
+        if ar4 < ar3 < ar2 and ((ar2 - ar4) / ar2 >= ar_drop_thr):
+            drop_pct = (ar2 - ar4) / ar2 * 100.0
+            d2, d4 = q4[-3].get("ar_days"), q4[-1].get("ar_days")
+            days_note = f"，平均收現日數由 {d2:.1f} 日拉長至 {d4:.1f} 日" if (d2 is not None and d4 is not None) else ""
+            warnings.append({
+                "code": "AR_TURNOVER_SLUMP",
+                "title": "應收帳款週轉連降警示（《講堂》掠奪者指標）",
+                "detail": (
+                    f"應收款項週轉率由 {q4[-3]['yq']} 的 {ar2:.2f} 次連續兩季下滑至 {q4[-1]['yq']} 的 {ar4:.2f} 次"
+                    f"（累計 -{drop_pct:.1f}%{days_note}），留意塞貨或客戶付款轉差風險"
+                ),
+            })
+
+    # 7. 《世界》自由現金流燒錢靠籌資輸血（現金來源三管道）
+    fcfs = [q.get("fcf") for q in q4 if q.get("fcf") is not None]
+    fincfs = [q.get("fin_cashflow") for q in q4 if q.get("fin_cashflow") is not None]
+    if len(ocfs) == 4 and len(fcfs) == 4 and len(fincfs) == 4:
+        if sum(ocfs) <= 0 and sum(fcfs) < 0 and sum(fincfs) > 0:
+            bs_cash = latest.get("bs_cash")
+            bs_debt = latest.get("bs_fin_debt")
+            bs_note = ""
+            if bs_cash is not None and bs_debt is not None:
+                bs_note = f"（帳上現金 {bs_cash/1000.0:,.1f} vs 金融負債 {bs_debt/1000.0:,.1f} 百萬元）"
+            warnings.append({
+                "code": "DEBT_FINANCED_BURN",
+                "title": "自由現金流燒錢靠籌資輸血（《世界》現金三管道）",
+                "detail": (
+                    f"近四季營業現金流 {sum(ocfs)/1000.0:,.1f}、自由現金流 {sum(fcfs)/1000.0:,.1f} 百萬元皆為流出，"
+                    f"同時籌資現金流入 +{sum(fincfs)/1000.0:,.1f} 百萬元{bs_note}，須防靠舉債或現增撐現金假象"
+                ),
             })
 
     return warnings
@@ -1576,6 +1676,14 @@ def evaluate_valuation(
         "pe_high_5y": pe_high_5y,
         "pe_low_3y": pe_low_3y,
         "pe_high_3y": pe_high_3y,
+        "pe_valid_years_5y": len(valid_5y),
+        "pe_5y_3y_identical": bool(
+            pe_low_5y is not None
+            and pe_low_3y is not None
+            and len(valid_5y) == len(valid_3y)
+            and pe_low_5y == pe_low_3y
+            and pe_high_5y == pe_high_3y
+        ),
         "ytd_year": ytd_year,
         "ytd_high": ytd_high,
         "ytd_low": ytd_low,
@@ -1598,6 +1706,110 @@ def evaluate_valuation(
         "zone_label": zone_label,
         "hist_years": hist_years,
         "val_history": val_history,
+    }
+
+
+def evaluate_financial_health(
+    comp: dict,
+    revs: Dict[str, dict],
+    qs: List[dict],
+    valuation: dict,
+    latest_ym: str,
+) -> Dict[str, Any]:
+    """
+    Build supplementary 《財務自由的講堂 × 世界》financial quality, cash-source,
+    financial-debt, dilution, market-cap, and liquidity summary (display-only;
+    does NOT alter base 6-indicator score or valuation sweet-spot gates).
+    """
+    px = comp.get("close_price")
+    latest_q = qs[-1] if qs else {}
+    q4 = qs[-4:] if len(qs) >= 4 else qs
+    q_by_yq = {q["yq"]: q for q in qs}
+
+    eff_sh_k = (valuation or {}).get("effective_shares_k")
+    if not eff_sh_k or eff_sh_k <= 0:
+        cap_l = latest_q.get("common_stock")
+        eff_sh_k = (cap_l / 10.0) if (cap_l and cap_l > 0) else None
+    market_cap_yi = round(eff_sh_k * px / 100000.0, 2) if (eff_sh_k and px and px > 0) else None
+
+    ftd = comp.get("first_trade_date")
+    ref_date_str = comp.get("price_date") or (f"{latest_ym}-28" if latest_ym else None)
+    listing_years = None
+    if ftd and ref_date_str:
+        try:
+            d0 = dt.date.fromisoformat(str(ftd)[:10])
+            d1 = dt.date.fromisoformat(str(ref_date_str)[:10])
+            listing_years = round(max(0.0, (d1 - d0).days / 365.25), 1)
+        except ValueError:
+            listing_years = None
+
+    cap_now = latest_q.get("common_stock")
+    dil_1y_pct = None
+    dil_3y_pct = None
+    if cap_now and cap_now > 0 and latest_q.get("yq"):
+        ly = int(latest_q["yq"][:4])
+        lqn = latest_q["yq"][4:]
+        q1y = q_by_yq.get(f"{ly - 1}{lqn}")
+        q3y = q_by_yq.get(f"{ly - 3}{lqn}")
+        if q1y and q1y.get("common_stock") and q1y["common_stock"] > 0:
+            dil_1y_pct = round((cap_now - q1y["common_stock"]) / q1y["common_stock"] * 100.0, 2)
+        if q3y and q3y.get("common_stock") and q3y["common_stock"] > 0:
+            dil_3y_pct = round((cap_now - q3y["common_stock"]) / q3y["common_stock"] * 100.0, 2)
+
+    ni_4q = [q.get("net_income") for q in q4 if q.get("net_income") is not None]
+    ocf_4q = [q.get("op_cashflow") for q in q4 if q.get("op_cashflow") is not None]
+    icf_4q = [q.get("inv_cashflow") for q in q4 if q.get("inv_cashflow") is not None]
+    fcf_4q = [q.get("fcf") for q in q4 if q.get("fcf") is not None]
+    fincf_4q = [q.get("fin_cashflow") for q in q4 if q.get("fin_cashflow") is not None]
+
+    sum_ni4 = sum(ni_4q) if len(ni_4q) == 4 else None
+    sum_ocf4 = sum(ocf_4q) if len(ocf_4q) == 4 else None
+    sum_icf4 = sum(icf_4q) if len(icf_4q) == 4 else None
+    sum_fcf4 = sum(fcf_4q) if len(fcf_4q) == 4 else None
+    sum_fincf4 = sum(fincf_4q) if len(fincf_4q) == 4 else None
+    ocf_to_ni_pct = round(sum_ocf4 / sum_ni4 * 100.0, 1) if (sum_ocf4 is not None and sum_ni4 is not None and sum_ni4 > 0) else None
+
+    ar_latest = round(latest_q["ar_turnover"], 2) if latest_q.get("ar_turnover") is not None else None
+    ar_days_latest = round(latest_q["ar_days"], 1) if latest_q.get("ar_days") is not None else None
+    ar_2q_chg = None
+    if len(q4) >= 3 and q4[-3].get("ar_turnover") and q4[-3]["ar_turnover"] > 0 and q4[-1].get("ar_turnover") is not None:
+        ar_2q_chg = round((q4[-1]["ar_turnover"] - q4[-3]["ar_turnover"]) / q4[-3]["ar_turnover"] * 100.0, 1)
+
+    bs_cash = latest_q.get("bs_cash")
+    bs_fin_debt = latest_q.get("bs_fin_debt")
+    bs_assets = latest_q.get("bs_total_assets")
+    bs_liab = latest_q.get("bs_total_liab")
+    cash_m = round(bs_cash / 1000.0, 1) if bs_cash is not None else None
+    fin_debt_m = round(bs_fin_debt / 1000.0, 1) if bs_fin_debt is not None else None
+    op_liab_m = round(max(0.0, bs_liab - bs_fin_debt) / 1000.0, 1) if (bs_liab is not None and bs_fin_debt is not None) else None
+    net_cash_m = round((bs_cash - bs_fin_debt) / 1000.0, 1) if (bs_cash is not None and bs_fin_debt is not None) else None
+    fin_debt_to_assets_pct = round(bs_fin_debt / bs_assets * 100.0, 1) if (bs_fin_debt is not None and bs_assets and bs_assets > 0) else None
+    debt_ratio_pct = round(latest_q["debt_ratio"], 1) if latest_q.get("debt_ratio") is not None else None
+
+    return {
+        "market_cap_yi": market_cap_yi,
+        "avg_vol_20d_lots": round(comp["avg_vol_20d_lots"], 1) if comp.get("avg_vol_20d_lots") is not None else None,
+        "avg_turnover_20d_m": round(comp["avg_turnover_20d_m"], 1) if comp.get("avg_turnover_20d_m") is not None else None,
+        "first_trade_date": ftd,
+        "listing_years": listing_years,
+        "dilution_1y_pct": dil_1y_pct,
+        "dilution_3y_pct": dil_3y_pct,
+        "ni_4q_m": round(sum_ni4 / 1000.0, 1) if sum_ni4 is not None else None,
+        "ocf_4q_m": round(sum_ocf4 / 1000.0, 1) if sum_ocf4 is not None else None,
+        "icf_4q_m": round(sum_icf4 / 1000.0, 1) if sum_icf4 is not None else None,
+        "fcf_4q_m": round(sum_fcf4 / 1000.0, 1) if sum_fcf4 is not None else None,
+        "fincf_4q_m": round(sum_fincf4 / 1000.0, 1) if sum_fincf4 is not None else None,
+        "ocf_to_ni_pct": ocf_to_ni_pct,
+        "ar_turnover_latest": ar_latest,
+        "ar_days_latest": ar_days_latest,
+        "ar_2q_change_pct": ar_2q_chg,
+        "bs_yq": latest_q.get("yq"),
+        "cash_m": cash_m,
+        "fin_debt_m": fin_debt_m,
+        "op_liab_m": op_liab_m,
+        "net_cash_m": net_cash_m,
+        "fin_debt_to_assets_pct": fin_debt_to_assets_pct,
+        "debt_ratio_pct": debt_ratio_pct,
     }
 
 
@@ -1760,6 +1972,7 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
             history_snaps=history,
             cp_prices=cp_price_map.get(sid, {}),
         )
+        financial_health = evaluate_financial_health(comp, revs, qs, valuation, latest_ym_global)
 
         # Clean history (drop _full)
         clean_hist = [
@@ -1810,6 +2023,7 @@ def score_entire_market(db_path: str = DB_PATH, out_json: str = OUT_JSON_PATH) -
             "history": clean_hist,
             "aux_warnings": aux_warnings,
             "valuation": valuation,
+            "financial_health": financial_health,
         }
         scored_stocks.append(rec)
         if is_complete and curr_score is not None:

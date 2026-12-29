@@ -110,6 +110,7 @@
   function compactStock(s, valHorizon = "curr") {
     const items = s.items || {};
     const vv = getValView(s, valHorizon);
+    const fh = s.financial_health || {};
     const grades = {};
     const scores = {};
     for (const k of Object.keys(items)) {
@@ -151,6 +152,12 @@
       grades,
       scores,
       warning_count: (s.aux_warnings || []).length,
+      market_cap_yi: fh.market_cap_yi ?? null,
+      avg_vol_20d_lots: fh.avg_vol_20d_lots ?? null,
+      avg_turnover_20d_m: fh.avg_turnover_20d_m ?? null,
+      listing_years: fh.listing_years ?? null,
+      dilution_3y_pct: fh.dilution_3y_pct ?? null,
+      ocf_to_ni_pct: fh.ocf_to_ni_pct ?? null,
     };
   }
 
@@ -286,6 +293,10 @@
     const minUpside = minUpsideRaw === null || minUpsideRaw === "" ? null : parseFloat(minUpsideRaw);
     const maxUpsideRaw = p.get("max_upside");
     const maxUpside = maxUpsideRaw === null || maxUpsideRaw === "" ? null : parseFloat(maxUpsideRaw);
+    const minMcapRaw = p.get("min_mcap");
+    const minMcap = minMcapRaw === null || minMcapRaw === "" ? null : parseFloat(minMcapRaw);
+    const minVol20Raw = p.get("min_vol20");
+    const minVol20 = minVol20Raw === null || minVol20Raw === "" ? null : parseFloat(minVol20Raw);
     const valBand = (p.get("val_band") || "").trim().toLowerCase();
     const hzMode = (p.get("val_horizon") || "").trim().toLowerCase() === "next" ? "next" : "curr";
     const f = {
@@ -295,6 +306,8 @@
       exclude_construction: truthy(p.get("exclude_construction")),
       exclude_ky: truthy(p.get("exclude_ky")),
       exclude_exempt: truthy(p.get("exclude_exempt")),
+      no_3y_dilution: truthy(p.get("no_3y_dilution")),
+      exclude_new_ipo: truthy(p.get("exclude_new_ipo")),
       include_partial: truthy(p.get("include_partial")),
     };
     const sort = p.get("sort") || "avg_score";
@@ -327,6 +340,23 @@
       if (maxUpside !== null && !Number.isNaN(maxUpside)) {
         const upV = vv.upside_pct;
         if (upV === null || upV === undefined || upV > maxUpside) continue;
+      }
+      const fh = s.financial_health || {};
+      if (minMcap !== null && !Number.isNaN(minMcap)) {
+        const mcV = fh.market_cap_yi;
+        if (mcV === null || mcV === undefined || mcV < minMcap) continue;
+      }
+      if (minVol20 !== null && !Number.isNaN(minVol20)) {
+        const vv20 = fh.avg_vol_20d_lots;
+        if (vv20 === null || vv20 === undefined || vv20 < minVol20) continue;
+      }
+      if (f.no_3y_dilution) {
+        const d3V = fh.dilution_3y_pct;
+        if (d3V === null || d3V === undefined || d3V > 0.5) continue;
+      }
+      if (f.exclude_new_ipo) {
+        const lyV = fh.listing_years;
+        if (lyV !== null && lyV !== undefined && lyV < 2.0) continue;
       }
       if (f.exclude_construction && s.is_construction) continue;
       if (f.exclude_ky && s.is_ky) continue;
@@ -361,6 +391,14 @@
       if (sort === "val_upside_pct") {
         const vup = getValView(s, hzMode).upside_pct;
         return [present(vup), has(vup) ? vup : reverse ? -999999 : 999999, s.stock_id];
+      }
+      if (sort === "market_cap_yi") {
+        const mc = (s.financial_health || {}).market_cap_yi;
+        return [present(mc), has(mc) ? mc : -1, s.stock_id];
+      }
+      if (sort === "avg_vol_20d_lots") {
+        const vl = (s.financial_health || {}).avg_vol_20d_lots;
+        return [present(vl), has(vl) ? vl : -1, s.stock_id];
       }
       if (sort === "close_price") return [present(s.close_price), has(s.close_price) ? s.close_price : -1, s.stock_id];
       if (sort === "eps_ttm") return [present(s.eps_ttm), has(s.eps_ttm) ? s.eps_ttm : -999, s.stock_id];

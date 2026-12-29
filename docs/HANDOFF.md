@@ -77,9 +77,22 @@ node --check static/app.js && node --check static/api-shim.js
    - 每年 **3/11**（1–2 月合併營收公告後）全站自動從 `2026E / 2027E` 滾動為 `2027E / 2028E`，不需改碼。
    - `src/scorer.py` 已補上 `max_comp_yr`（排除尚未有全年 EPS 的未結算年度，防止 1–3 月擠掉 5 年 PE 第 5 年樣本）與「非金融過半數申報」基準期別防呆。
    - `curr_horizon` 與 `next_horizon` 皆預先計算完整 `L/M/H`、`zone`、`confidence`、`sweet_spot`；**個股健診 / 多檔 PK / 全市場探索**三頁共用同一年度切換狀態，`src/server.py` 與 `static/api-shim.js` 支援 `val_horizon=curr|next` 且 16 組條件完全一致。
-4. **互動式名詞速查（commits `2646d5f` / `cfe992f`）**
-   - 離線文件：[docs/glossary.md](glossary.md)
-   - 網站第 4 個分頁：**「名詞速查」**（即時搜尋、5 大分類切換、真實五色膠囊／標籤預覽、新手 3 步驟與快捷跳轉鈕）。
+4. **互動式名詞速查（commits `2646d5f` / `cfe992f` + 講堂×世界擴充）**
+   - 離線文件：[docs/glossary.md](glossary.md)（已新增第六部分《講堂 × 世界》財報心法與 10 年實證取捨）
+   - 網站第 4 個分頁：**「名詞速查」**（即時搜尋、6 大分類切換、真實五色膠囊／標籤預覽、新手 3 步驟與快捷跳轉鈕）。
+5. **《財務自由的講堂 × 世界》進階財報品質與流動性升級（2026-12-29）**
+   - **原則**：六大指標原始分數、`55/55` 原書驗算、以及官方 `scored_market.json` 基準（`1,872` / `206` / `103` / `67` / `65`）**完全不變**。
+   - **官方免費資料擴充**（`src/fetcher.py --enrich-books`，不覆蓋既有收盤價）：
+     - `mopsfin /compare/data`：`AccountsReceivableTurnover`、`AccountsReceivableTurnoverDay`、`FinancingCashflow`、`DebtRatio`
+     - `mopsfin /compare/report`（`BalanceSheet`，`batch_size=35` 追蹤重複 `會計科目` 表頭）：現金（含約當＋流動金融資產）、**正港有息金融負債（排除 IFRS 16 租賃負債）**、總資產、總負債
+     - Yahoo `chart`（`interval=1d`）：`first_trade_date`、`avg_vol_20d_lots`、`avg_turnover_20d_m`
+   - **新增 4 項輔助排雷警示**（獨立 `code`，不影響既有 `fcf_clean` / `sweet_spot`）：
+     - `CAPITAL_DILUTION_3Y`（3 年股本膨脹 `> 15%`，補足 1 年版漏網的 `178` 檔）
+     - `AR_TURNOVER_SLUMP`（應收週轉連 2 季累計下滑 `≧ 20%`，現況 `133` 檔）
+     - `PAPER_PROFIT_OCF`（近 4 季淨利 `> 0` 且 `OCF ≦ 0`，取代重複的 `CASH_DEPRECIATION_CHECK`，現況 `283` 檔）
+     - `DEBT_FINANCED_BURN`（近 4 季 `OCF ≦ 0`、`FCF < 0` 且 `FinCF > 0`，現況 `380` 檔）
+   - **全市場選配篩選與欄位**（預設不啟用，`server.py` 與 `api-shim.js` 1:1 對齊）：`市值(億)`、`20日均量` 欄位／排序／篩選、「近3年零股本膨脹」、「排除新股(`<2年`)」。
+   - **6863 提示**：個股健診 `5Y/3Y` PE 切換旁，未滿 4 年完整年度自動顯示 `5Y/3Y 樣本相同（3年）` 膠囊。
 
 ---
 
@@ -104,6 +117,13 @@ node --check static/app.js && node --check static/api-shim.js
     - 全年用「當年度預估」：OOS CAGR `+22.30%` / MDD `-27.06%` / MAR `0.82`。
     - 全年用「明年展望」：OOS CAGR `+21.34%` / MDD `-31.03%` / MAR `0.69`（Q1/Q2 外推過早導致回撤擴大 ~4%）。
     - **12～3 月用「明年展望」、4～11 月用「當年度」**：OOS CAGR **`+23.55%`** / MDD **`-27.21%`** / MAR **`0.87`**。
+  - **《財務自由的講堂 × 世界》10 年實證審計（`audits/audit_freedom_books_10y.py`）**：
+    - **❌ 建中生高價股（Top 30%–40% 股價）**：Full `+1.64%` / MDD **`-78.02%`** / MAR `0.02`（OOS `+9.45%` / MDD `-57.05%`），嚴格否決。
+    - **❌ 強制 `OCF/NI ≧ 100%`**：IS `-1.47%` / OOS `+18.34%` / MDD `-28.46%`（MAR `0.64`），雙輸基準，改為警示不設硬門檻。
+    - **❌ 單季 AR 週轉驟降 `≧ 20%`**：受出貨旺季扭曲（OOS Next-Q Mean `+9.19%` / `αEW +5.48%`），修正為**連 2 季累計下滑 `≧ 20%`**（OOS `αEW -2.09%` / 勝率 `41.6%`）。
+    - **⚠️ 強制市值 `≧ 50 億` 或均量 `≧ 300 張`**：OOS MDD 擴大至 `-30.94%` / `-34.33%`（MAR `0.73` / `0.65`），僅作選配篩選。
+    - **✅ 3 年零股本膨脹（`≦ 0.5%`）**：疊加 Z1+Z2 OOS **`+29.18%`** / MDD `-28.83%` / MAR **`1.01`**（Full `+18.47%` / MAR `0.64`）；`> 25%` 膨脹族群 IS `αEW -3.41%` / OOS `-0.24%`。已新增 `CAPITAL_DILUTION_3Y` 警示與「近3年零股本膨脹」選配按鈕。
+    - **✅ 上市未滿 2 年避險**：IS 疊加 Z1+Z2 `+7.29%` / MDD `-11.45%` / MAR `0.64`；已提供「排除新股(`<2年`)」選配按鈕與個股黃色提醒標籤。
   - **系統誠實定位**：這是幫主動選股者打敗**等權重市場平均**、並避開嚴重估值陷阱的濾網與續抱框架，**並非**在集中權值牛市中打敗 0050／加權報酬指數的聖杯。
 
 ---
@@ -123,7 +143,7 @@ node --check static/app.js && node --check static/api-shim.js
 ## 六、待接續事項（下個對話框優先事項）
 
 1. **Google Sheets 進場點代填追蹤表**：使用者預計在對話中回報進場價與張數，由 AI 自動帶入六大指標總分、估價年度、`L/M/H` 區間與現價／未實現損益公式寫入 Google 試算表。**新對話框請先連線 `gsheets` 外掛**，並確認要使用既有試算表還是新建一份追蹤表。
-2. **選做 UI 小提示**：掛牌未滿 4 個完整年度的股票（如 `6863`）在近 5 年 / 近 3 年 PE 切換按鈕旁加上「樣本相同」提示文字（目前僅寫入 `名詞速查` 與 `docs/glossary.md`）。
+2. ~~**選做 UI 小提示**~~（✅ 已於 2026-12-29 完成）：掛牌未滿 4 個完整年度的股票（如 `6863`）在近 5 年 / 近 3 年 PE 切換按鈕旁顯示 `5Y/3Y 樣本相同（3年）` 提示膠囊。
 
 ---
 
@@ -132,3 +152,4 @@ node --check static/app.js && node --check static/api-shim.js
 ```text
 接續 tw-six-indicators（格局：財務六大指標）專案。請先讀取 `tw-six-indicators` skill 與 GitHub repo `/home/antigravity/tw-six-indicators/docs/HANDOFF.md`（若本機沒有 10 年期資料庫與回測包，再依手冊從 Drive ID `1flmU6vxVdSRHy6PXu0EHWM-z1UJct1pF` 還原）。我想接著處理：[在這裡填你要做的事，例如：連上 Google Sheets 幫我建立／填寫進場點追蹤表]
 ```
+

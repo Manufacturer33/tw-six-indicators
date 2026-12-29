@@ -158,9 +158,23 @@
               <option value="above_high">超過高點 H（超預期／追高）</option>
               <option value="extreme_low">遠低於 L（&lt;-20%，低基期失真）</option>
             </select>
+            <select id="mk-min-mcap" class="select-input" style="width:130px;flex:0 0 auto;" title="依市值篩選（億台幣；10年回測顯示強制設限會壓縮報酬、擴大MDD，故僅作選配）">
+              <option value="">不限市值</option>
+              <option value="20">市值 ≧ 20億</option>
+              <option value="50">市值 ≧ 50億</option>
+              <option value="100">市值 ≧ 100億</option>
+            </select>
+            <select id="mk-min-vol20" class="select-input" style="width:142px;flex:0 0 auto;" title="依近20交易日均量篩選（張；選配流動性檢核）">
+              <option value="">不限20日均量</option>
+              <option value="100">均量 ≧ 100張</option>
+              <option value="300">均量 ≧ 300張</option>
+              <option value="500">均量 ≧ 500張</option>
+            </select>
             <button id="mk-chip-noconst" class="chip-btn" type="button">排除營建業</button>
             <button id="mk-chip-noky" class="chip-btn" type="button">排除 KY 股</button>
             <button id="mk-chip-noexempt" class="chip-btn" type="button">排除低存貨免評</button>
+            <button id="mk-chip-nodil3y" class="chip-btn" type="button" title="10年回測：近3年股本膨脹 > 25% 族群顯著弱勢，零膨脹表現最佳；預設選配不影響官方基準">近3年零股本膨脹</button>
+            <button id="mk-chip-noipo2y" class="chip-btn" type="button" title="10年回測：樣本內新掛牌未滿2年股較弱勢；預設選配">排除新股(&lt;2年)</button>
             <button id="mk-export-csv" class="btn btn-sm" type="button" style="margin-left:auto;">匯出 CSV</button>
           </div>
 
@@ -171,6 +185,8 @@
                   <th class="sticky-col sortable" data-sort="stock_id">代號 / 名稱</th>
                   <th>產業</th>
                   <th class="num sortable" data-sort="close_price">收盤價</th>
+                  <th class="num sortable" data-sort="market_cap_yi" title="目前總股本 × 收盤價（億元）">市值(億)</th>
+                  <th class="num sortable" data-sort="avg_vol_20d_lots" title="近 20 交易日平均成交量（張）">20日均量</th>
                   <th class="num sortable" data-sort="pe_ttm" title="近四季實際 EPS 計算之本益比">本益比</th>
                   <th id="mk-th-fpe" class="num sortable" data-sort="forward_pe" title="現價 ÷ 預估全年 EPS 計算之預估本益比">預估PE</th>
                   <th class="num sortable" data-sort="val_dist_l_pct" title="現價 ÷ 合理低點 L − 1（負值代表低於 L；低於 -20% 屬低基期 PE 失真警戒）">距低點L</th>
@@ -255,6 +271,7 @@
           <button class="chip-btn" data-gl-cat="zones" type="button">五色膠囊與甜蜜點</button>
           <button class="chip-btn" data-gl-cat="six" type="button">六大指標與門檻</button>
           <button class="chip-btn" data-gl-cat="val" type="button">預估 EPS 與估價</button>
+          <button class="chip-btn" data-gl-cat="freedom" type="button">講堂×世界財報心法</button>
           <button class="chip-btn" data-gl-cat="bt" type="button">回測名詞</button>
           <button class="chip-btn" data-gl-cat="guide" type="button">新手 3 步驟</button>
         </div>

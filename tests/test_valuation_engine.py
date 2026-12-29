@@ -367,6 +367,167 @@ def test_dual_horizon_market_screening() -> None:
     assert ch["dist_l_pct"] == tv["dist_l_pct"] and ch["dist_h_pct"] == tv["dist_h_pct"]
 
 
+def test_freedom_books_enrichment_and_shim_parity() -> None:
+    import subprocess
+    import types
+    sys.path.insert(0, os.path.join(ROOT, "src"))
+    try:
+        import ocr_extractor  # noqa: F401
+    except ModuleNotFoundError:
+        stub = types.ModuleType("ocr_extractor")
+        stub.StockPhotoExtractor = lambda catalog: None
+        stub.norm_tw_name = lambda s: (
+            (s or "")
+            .replace("臺", "台")
+            .replace("－", "-")
+            .replace("—", "-")
+            .replace("–", "-")
+            .replace("＊", "*")
+            .replace(" ", "")
+            .replace("\u3000", "")
+            .upper()
+        )
+        sys.modules["ocr_extractor"] = stub
+    import server as srv
+
+    path = os.path.join(ROOT, "data", "scored_market.json")
+    with open(path, encoding="utf-8") as f:
+        payload = json.load(f)
+
+    sm = payload["summary"]
+    assert sm["scored_complete"] == 1872
+    assert sm["investable_ge_30"] == 206
+    assert sm["investable_strict_ge_32"] == 103
+    assert sm["sweet_spot_count"] == 67
+    assert sm["sweet_spot_next_count"] == 65
+
+    by_id = {s["stock_id"]: s for s in payload["stocks"]}
+
+    # 6863 vs 2330 PE window identical hint flag
+    assert by_id["6863"]["valuation"]["pe_5y_3y_identical"] is True
+    assert by_id["6863"]["valuation"]["pe_valid_years_5y"] == 3
+    assert by_id["2330"]["valuation"]["pe_5y_3y_identical"] is False
+    assert by_id["2330"]["valuation"]["pe_valid_years_5y"] == 5
+
+    # 2330 financial_health sanity
+    tfh = by_id["2330"]["financial_health"]
+    assert tfh["market_cap_yi"] is not None and tfh["market_cap_yi"] > 100000
+    assert tfh["avg_vol_20d_lots"] is not None and tfh["avg_vol_20d_lots"] > 1000
+    assert tfh["cash_m"] is not None and tfh["cash_m"] > 0
+    assert tfh["fin_debt_m"] is not None and tfh["fin_debt_m"] >= 0
+    assert tfh["ocf_to_ni_pct"] is not None and tfh["ocf_to_ni_pct"] > 80
+    assert by_id["2330"]["quarters_6"][-1]["gross_margin"] > 50
+
+    # New warning codes present & zero duplicate pairs
+    counts = {}
+    for s in payload["stocks"]:
+        codes = {w["code"] for w in (s.get("aux_warnings") or [])}
+        assert not ("CAPITAL_DILUTION" in codes and "CAPITAL_DILUTION_3Y" in codes), s["stock_id"]
+        assert not ("PAPER_PROFIT_OCF" in codes and "CASH_DEPRECIATION_CHECK" in codes), s["stock_id"]
+        for c in codes:
+            counts[c] = counts.get(c, 0) + 1
+    for code in ("CAPITAL_DILUTION_3Y", "AR_TURNOVER_SLUMP", "PAPER_PROFIT_OCF", "DEBT_FINANCED_BURN"):
+        assert counts.get(code, 0) > 0, f"Expected >0 hits for {code}, got {counts.get(code, 0)}"
+
+    # Python server.py vs static/api-shim.js 1:1 parity across 20 combos
+    srv.load_data()
+    combos = [
+        {"page_size": "50"},
+        {"investable_only": "true"},
+        {"strict_only": "true"},
+        {"sweet_spot_only": "true", "val_horizon": "curr"},
+        {"sweet_spot_only": "true", "val_horizon": "next"},
+        {"val_band": "below_mid"},
+        {"min_mcap": "20"},
+        {"min_mcap": "50"},
+        {"min_mcap": "100"},
+        {"min_vol20": "100"},
+        {"min_vol20": "300"},
+        {"min_vol20": "500"},
+        {"no_3y_dilution": "true"},
+        {"exclude_new_ipo": "true"},
+        {"sweet_spot_only": "true", "no_3y_dilution": "true"},
+        {"investable_only": "true", "min_mcap": "50", "min_vol20": "300"},
+        {"sort": "market_cap_yi", "order": "desc", "page_size": "30"},
+        {"sort": "avg_vol_20d_lots", "order": "desc", "page_size": "30"},
+        {"sort": "market_cap_yi", "order": "asc", "page_size": "30"},
+        {"exclude_ky": "true", "exclude_construction": "true", "no_3y_dilution": "true", "exclude_new_ipo": "true"},
+    ]
+    py_out = []
+    for kw in combos:
+        res = srv.api_market(
+            q=kw.get("q", ""),
+            industry=kw.get("industry", ""),
+            min_score=None,
+            min_upside=None,
+            max_upside=None,
+            min_mcap=float(kw["min_mcap"]) if kw.get("min_mcap") else None,
+            min_vol20=float(kw["min_vol20"]) if kw.get("min_vol20") else None,
+            val_band=kw.get("val_band", ""),
+            val_horizon=kw.get("val_horizon", "curr"),
+            investable_only=kw.get("investable_only", "false") == "true",
+            strict_only=kw.get("strict_only", "false") == "true",
+            sweet_spot_only=kw.get("sweet_spot_only", "false") == "true",
+            exclude_construction=kw.get("exclude_construction", "false") == "true",
+            exclude_ky=kw.get("exclude_ky", "false") == "true",
+            exclude_exempt=kw.get("exclude_exempt", "false") == "true",
+            no_3y_dilution=kw.get("no_3y_dilution", "false") == "true",
+            exclude_new_ipo=kw.get("exclude_new_ipo", "false") == "true",
+            include_partial=False,
+            sort=kw.get("sort", "avg_score"),
+            order=kw.get("order", "desc"),
+            page=1,
+            page_size=int(kw.get("page_size", "50")),
+        )
+        py_out.append({
+            "total": res["total"],
+            "ids": [r["stock_id"] for r in res["results"]],
+        })
+
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const combos = JSON.parse(process.argv[2]);
+const shimCode = fs.readFileSync(process.argv[3], "utf8");
+const sandbox = {
+  console,
+  URL,
+  URLSearchParams,
+  Response: class {
+    constructor(body, init) { this._body = body; this.status = (init && init.status) || 200; this.ok = this.status >= 200 && this.status < 300; }
+    async json() { return JSON.parse(this._body); }
+  },
+  location: { origin: "http://localhost", pathname: "/", href: "http://localhost/" },
+  document: { currentScript: null, querySelector: () => null },
+  window: null,
+  fetch: async () => new sandbox.Response(JSON.stringify(data), { status: 200 }),
+};
+sandbox.window = sandbox;
+vm.runInNewContext(shimCode, sandbox);
+(async () => {
+  const out = [];
+  for (const kw of combos) {
+    const qs = new URLSearchParams(kw).toString();
+    const resp = await sandbox.window.fetch("/api/market?" + qs);
+    const j = await resp.json();
+    out.push({ total: j.total, ids: j.results.map(r => r.stock_id) });
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+    proc = subprocess.run(
+        ["node", "-e", node_script, path, json.dumps(combos), os.path.join(ROOT, "static", "api-shim.js")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    js_out = json.loads(proc.stdout)
+    for idx, (kw, p, j) in enumerate(zip(combos, py_out, js_out)):
+        assert p["total"] == j["total"], f"Combo {idx} {kw}: py total={p['total']} != js total={j['total']}"
+        assert p["ids"] == j["ids"], f"Combo {idx} {kw}: stock_id order mismatch"
+
+
 if __name__ == "__main__":
     test_pdf_p13_pe_outlier_trimming()
     test_pdf_p11_three_part_splicing_and_fulfillment()
@@ -374,4 +535,6 @@ if __name__ == "__main__":
     test_scored_market_payload_integrity()
     test_year_rollover_incomplete_annual_excluded()
     test_dual_horizon_market_screening()
-    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, 2207/5340/6863 direct L/M/H, Ch.22, par-value scaling, 12-period val_history, rollover, dual-horizon)")
+    test_freedom_books_enrichment_and_shim_parity()
+    print("Valuation Engine Verification: ALL TESTS PASSED (PDF math, 2207/5340/6863 direct L/M/H, Ch.22, par-value scaling, 12-period val_history, rollover, dual-horizon, Freedom Books + 20-combo JS/PY parity)")
+

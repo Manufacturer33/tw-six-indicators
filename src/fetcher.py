@@ -78,7 +78,10 @@ def init_db(conn: sqlite3.Connection) -> None:
             is_ky INTEGER NOT NULL DEFAULT 0,
             close_price REAL,
             price_date TEXT,
-            twse_pe REAL
+            twse_pe REAL,
+            first_trade_date TEXT,
+            avg_vol_20d_lots REAL,
+            avg_turnover_20d_m REAL
         );
         CREATE TABLE IF NOT EXISTS monthly_revenues (
             stock_id TEXT NOT NULL,
@@ -117,6 +120,14 @@ def init_db(conn: sqlite3.Connection) -> None:
             bs_lt_equity_inv REAL,        -- 非流動權益型投資合計 (仟元)
             bs_amortized_nc REAL,         -- 按攤銷後成本衡量之金融資產－非流動 (仟元)
             bs_detail_checked INTEGER DEFAULT 0,
+            ar_turnover REAL,             -- 單季應收款項週轉率 (次)
+            ar_days REAL,                 -- 單季平均收現日數 (日)
+            fin_cashflow REAL,            -- 單季籌資活動淨現金流 (仟元)
+            debt_ratio REAL,              -- 負債佔資產比率 (%)
+            bs_cash REAL,                 -- 現金及約當現金 (仟元)
+            bs_fin_debt REAL,             -- 正港金融負債合計（排除IFRS16租賃負債）(仟元)
+            bs_total_assets REAL,         -- 資產總額 (仟元)
+            bs_total_liab REAL,           -- 負債總額 (仟元)
             PRIMARY KEY (stock_id, yq)
         );
         CREATE TABLE IF NOT EXISTS annual_valuation_history (
@@ -137,12 +148,28 @@ def init_db(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    existing_comp_cols = {r[1] for r in conn.execute("PRAGMA table_info(companies)").fetchall()}
+    for col_name, col_def in (
+        ("first_trade_date", "TEXT"),
+        ("avg_vol_20d_lots", "REAL"),
+        ("avg_turnover_20d_m", "REAL"),
+    ):
+        if col_name not in existing_comp_cols:
+            conn.execute(f"ALTER TABLE companies ADD COLUMN {col_name} {col_def}")
     existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(quarterly_financials)").fetchall()}
     for col_name, col_def in (
         ("bs_intangible", "REAL"),
         ("bs_lt_equity_inv", "REAL"),
         ("bs_amortized_nc", "REAL"),
         ("bs_detail_checked", "INTEGER DEFAULT 0"),
+        ("ar_turnover", "REAL"),
+        ("ar_days", "REAL"),
+        ("fin_cashflow", "REAL"),
+        ("debt_ratio", "REAL"),
+        ("bs_cash", "REAL"),
+        ("bs_fin_debt", "REAL"),
+        ("bs_total_assets", "REAL"),
+        ("bs_total_liab", "REAL"),
     ):
         if col_name not in existing_cols:
             conn.execute(f"ALTER TABLE quarterly_financials ADD COLUMN {col_name} {col_def}")
@@ -381,6 +408,125 @@ def fetch_mopsfin_metric_all(
     return results
 
 
+FIN_DEBT_LABELS = {
+    "短期借款",
+    "應付短期票券",
+    "應付到期長期負債（一年或一營業週期內到期長期負債）",
+    "應付公司債",
+    "應付債券",
+    "長期借款",
+}
+
+
+def fetch_mopsfin_bs_snapshot(
+    all_codes: List[str],
+    yq: str,
+) -> Dict[str, Dict[str, Optional[float]]]:
+    """
+    Batch-fetch latest balance sheet cash, total assets, total liabilities, and financial debt
+    from official mopsfin.twse.com.tw/compare/report.
+    Uses batch_size=35 (fast & reliable) and tracks repeated '會計科目' header rows across
+    mixed IFRS sub-templates. Excludes IFRS 16 lease liabilities from bs_fin_debt.
+    """
+    import lxml.html
+
+    ys = f"{yq[:4]}{yq[-1]}"
+    batch_size = 35
+    chunks = [all_codes[i : i + batch_size] for i in range(0, len(all_codes), batch_size)]
+    tl = threading.local()
+
+    def _worker(chunk: List[str]) -> Dict[str, Dict[str, Optional[float]]]:
+        if not hasattr(tl, "sess"):
+            tl.sess = make_session()
+        s = tl.sess
+        payload = [
+            ("compareItem", "BalanceSheet"),
+            ("quarter", "true"),
+            ("ys", ys),
+        ] + [("companyId", c) for c in chunk]
+        out: Dict[str, Dict[str, Optional[float]]] = {}
+        for attempt in range(3):
+            try:
+                r = s.post("https://mopsfin.twse.com.tw/compare/report", data=payload, timeout=25)
+                r.raise_for_status()
+                if "<table" not in r.text:
+                    time.sleep(0.6 * (attempt + 1))
+                    continue
+                doc = lxml.html.fromstring(r.text)
+                tbls = doc.xpath("//table")
+                if len(tbls) < 2:
+                    break
+                t0_trs = tbls[0].xpath(".//tr")
+                t1_trs = tbls[1].xpath(".//tr")
+                col_sids: List[Optional[str]] = []
+                debt_seen: Dict[str, bool] = {}
+                for r0, r1 in zip(t0_trs, t1_trs):
+                    c0 = r0.xpath("./th|./td")
+                    if not c0:
+                        continue
+                    lbl = c0[0].text_content().strip().replace("\xa0", "")
+                    r1_cells = [c.text_content().strip() for c in r1.xpath("./th|./td")]
+                    if lbl == "會計科目":
+                        col_sids = []
+                        for txt in r1_cells:
+                            m = re.match(r"^(\d{4})", txt.replace("\xa0", " ").strip())
+                            sid = m.group(1) if m else None
+                            col_sids.append(sid)
+                            if sid and sid not in out:
+                                out[sid] = {
+                                    "bs_cash": None,
+                                    "bs_fin_debt": 0.0,
+                                    "bs_total_assets": None,
+                                    "bs_total_liab": None,
+                                }
+                                debt_seen[sid] = False
+                        continue
+                    if not col_sids:
+                        continue
+                    if lbl == "現金及約當現金":
+                        for sid, txt in zip(col_sids, r1_cells):
+                            if sid and sid in out:
+                                v = parse_num(txt)
+                                if v is not None:
+                                    out[sid]["bs_cash"] = v
+                    elif lbl in ("資產總額", "資產總計"):
+                        for sid, txt in zip(col_sids, r1_cells):
+                            if sid and sid in out:
+                                v = parse_num(txt)
+                                if v is not None:
+                                    out[sid]["bs_total_assets"] = v
+                                    debt_seen[sid] = True
+                    elif lbl in ("負債總額", "負債總計"):
+                        for sid, txt in zip(col_sids, r1_cells):
+                            if sid and sid in out:
+                                v = parse_num(txt)
+                                if v is not None:
+                                    out[sid]["bs_total_liab"] = v
+                                    debt_seen[sid] = True
+                    elif lbl in FIN_DEBT_LABELS:
+                        for sid, txt in zip(col_sids, r1_cells):
+                            if sid and sid in out:
+                                v = parse_num(txt)
+                                if v is not None:
+                                    out[sid]["bs_fin_debt"] = round((out[sid]["bs_fin_debt"] or 0.0) + v, 2)
+                                    debt_seen[sid] = True
+                for sid, rec in list(out.items()):
+                    if rec["bs_total_assets"] is None and rec["bs_total_liab"] is None and not debt_seen.get(sid):
+                        rec["bs_fin_debt"] = None
+                return out
+            except Exception as e:
+                if attempt == 2:
+                    print(f"[warn] mopsfin BalanceSheet batch {chunk[0]}..{chunk[-1]} failed: {e}", flush=True)
+                time.sleep(0.8 * (attempt + 1))
+        return out
+
+    merged: Dict[str, Dict[str, Optional[float]]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        for part in ex.map(_worker, chunks):
+            merged.update(part)
+    return merged
+
+
 def _compute_date_windows(today: Optional[dt.date] = None) -> dict:
     if today is None:
         today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
@@ -613,7 +759,7 @@ def main():
                     }
 
     all_codes = sorted(active_companies.keys())
-    print(f"4/5 Batch-fetching 12 quarterly series from official mopsfin.twse.com.tw for {len(all_codes)} companies...", flush=True)
+    print(f"4/5 Batch-fetching 16 quarterly series from official mopsfin.twse.com.tw for {len(all_codes)} companies...", flush=True)
     mopsfin_items = [
         "Revenue",
         "GrossProfit",
@@ -626,7 +772,11 @@ def main():
         "InventoryTurnover",
         "OperatingCashflow",
         "InvestingCashflow",
+        "FinancingCashflow",
         "LongTermLiabilitiesRatio",
+        "AccountsReceivableTurnover",
+        "AccountsReceivableTurnoverDay",
+        "DebtRatio",
     ]
     hist5_start_yq = f"{lat_yr - 6}Q1"
     mf_data: Dict[str, Dict[Tuple[str, str], float]] = {}
@@ -646,7 +796,12 @@ def main():
         for fut in concurrent.futures.as_completed(fut_map):
             it = fut_map[fut]
             mf_data[it] = fut.result()
-            print(f"   mopsfin {it:24s}: {len(mf_data[it]):,} company-quarter points", flush=True)
+            print(f"   mopsfin {it:28s}: {len(mf_data[it]):,} company-quarter points", flush=True)
+
+    lat_yq_str = f"{lat_yr}Q{lat_q}"
+    print(f"   Fetching mopsfin BalanceSheet snapshot for {lat_yq_str}...", flush=True)
+    bs_snap = fetch_mopsfin_bs_snapshot(all_codes, lat_yq_str)
+    print(f"   mopsfin BalanceSheet snapshot ({lat_yq_str}): {len(bs_snap):,} companies", flush=True)
 
     for sid, ind_lbl in mops_ind_map.items():
         if sid in active_companies and ind_lbl:
@@ -704,16 +859,24 @@ def main():
             ocf = mf_data["OperatingCashflow"].get((sid, yq))
             icf = mf_data["InvestingCashflow"].get((sid, yq))
             fcf = (ocf + icf) if (ocf is not None and icf is not None) else None
+            fincf = mf_data["FinancingCashflow"].get((sid, yq))
+            ar_turn = mf_data["AccountsReceivableTurnover"].get((sid, yq))
+            ar_days = mf_data["AccountsReceivableTurnoverDay"].get((sid, yq))
+            debt_r = mf_data["DebtRatio"].get((sid, yq))
             cap = bs.get("cap") if bs.get("cap") is not None else mf_data["CommonStock"].get((sid, yq))
             nca = bs.get("nca")
             ncl = bs.get("ncl")
             eq = bs.get("eq")
             lt_ppe = mf_data["LongTermLiabilitiesRatio"].get((sid, yq))
+            snap_bs = bs_snap.get(sid, {}) if yq == lat_yq_str else {}
 
             if any(v is not None for v in (rev, op_m, ni, ni_yoy, eps, inv_turn, fcf)):
                 q_rows.append((
                     sid, yq, rev, gp, cogs, op_inc, op_m, non_op, pretax, ni, ni_yoy,
-                    eps, inv_turn, ocf, icf, fcf, cap, nca, ncl, eq, lt_ppe
+                    eps, inv_turn, ocf, icf, fcf, cap, nca, ncl, eq, lt_ppe,
+                    ar_turn, ar_days, fincf, debt_r,
+                    snap_bs.get("bs_cash"), snap_bs.get("bs_fin_debt"),
+                    snap_bs.get("bs_total_assets"), snap_bs.get("bs_total_liab"),
                 ))
 
     conn.executemany(
@@ -722,8 +885,10 @@ def main():
             stock_id, yq, revenue, gross_profit, cogs, op_income, op_margin,
             non_op_income, pretax_income, net_income, ni_yoy_pct, eps,
             inv_turnover, op_cashflow, inv_cashflow, fcf, common_stock,
-            noncurrent_assets, noncurrent_liab, total_equity, lt_capital_ppe_ratio
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            noncurrent_assets, noncurrent_liab, total_equity, lt_capital_ppe_ratio,
+            ar_turnover, ar_days, fin_cashflow, debt_ratio,
+            bs_cash, bs_fin_debt, bs_total_assets, bs_total_liab
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         q_rows,
     )
@@ -825,85 +990,126 @@ def main():
             tls.s = ys
         return tls.s
 
-    def _fetch_y_hl(idx_sid: Tuple[int, str]) -> Tuple[str, Dict[int, Tuple[float, float]], Dict[str, Tuple[float, float]]]:
+    def _fetch_y_hl(idx_sid: Tuple[int, str]) -> Tuple[str, Dict[int, Tuple[float, float]], Dict[str, Tuple[float, float]], dict]:
         idx, sid = idx_sid
         mkt = active_companies[sid]["market"]
         exts = (".TW", ".TWO") if mkt == "twse" else (".TWO", ".TW")
         host = "query1" if idx % 2 == 0 else "query2"
         ys = _get_y_sess()
         for ext in exts:
-            yurl = f"https://{host}.finance.yahoo.com/v8/finance/chart/{sid}{ext}?range=7y&interval=1mo&events=splits"
-            for att in range(2):
-                try:
-                    yrsp = ys.get(yurl, timeout=10)
-                    if yrsp.status_code == 429:
-                        time.sleep(0.7 * (att + 1))
-                        continue
-                    if yrsp.status_code != 200:
-                        break
-                    rlist = yrsp.json().get("chart", {}).get("result")
-                    if not rlist:
-                        break
-                    yjs = rlist[0]
-                    ts_l = yjs.get("timestamp") or []
-                    qt = (yjs.get("indicators", {}).get("quote") or [{}])[0]
-                    hi_l, lo_l = qt.get("high") or [], qt.get("low") or []
-                    op_l, cl_l = qt.get("open") or [], qt.get("close") or []
-                    sps = sorted((yjs.get("events", {}).get("splits") or {}).values(), key=lambda x: x.get("date", 0))
-                    if not ts_l:
-                        break
-                    by_y_m: Dict[int, List[Tuple[int, float, float]]] = {}
-                    m_oc: Dict[str, Tuple[float, float]] = {}
-                    has_sp_yr = {dt.datetime.fromtimestamp(sp["date"], tw_tz).year: True for sp in sps if "date" in sp}
-                    for i_t, t_v in enumerate(ts_l):
-                        h_v = hi_l[i_t] if i_t < len(hi_l) else None
-                        l_v = lo_l[i_t] if i_t < len(lo_l) else None
-                        o_v = op_l[i_t] if i_t < len(op_l) else None
-                        c_v = cl_l[i_t] if i_t < len(cl_l) else None
-                        dt_tw = dt.datetime.fromtimestamp(t_v, tw_tz)
-                        yv, mv = dt_tw.year, dt_tw.month
-                        if h_v is not None and l_v is not None and h_v > 0 and l_v > 0 and val_start_yr <= yv <= curr_cal_yr:
-                            by_y_m.setdefault(yv, []).append((t_v, float(l_v), float(h_v)))
-                        if c_v is not None and c_v > 0 and yv >= curr_cal_yr - 2:
-                            ov_f = float(o_v) if (o_v is not None and o_v > 0) else float(c_v)
-                            m_oc[f"{yv:04d}-{mv:02d}"] = (ov_f, float(c_v))
-                    out_m: Dict[int, Tuple[float, float]] = {}
-                    for yv, ml in by_y_m.items():
-                        y_end = int(dt.datetime(yv, 12, 31, 23, 59, 59, tzinfo=tw_tz).timestamp())
-                        fac = 1.0
-                        for sp in sps:
-                            num, den = sp.get("numerator") or 1.0, sp.get("denominator") or 1.0
-                            if sp.get("date", 0) > y_end and den > 0:
-                                fac *= (num / den)
-                        unrec = midyear_split_map.get((sid, yv))
-                        if unrec and not has_sp_yr.get(yv):
-                            med_h = float(statistics.median([x[2] for x in ml]))
-                            al, ah = [], []
-                            for _, ml_v, mh_v in ml:
-                                if mh_v > med_h * 1.45:
-                                    al.append(ml_v / unrec)
-                                    ah.append(mh_v / unrec)
+            for interval in ("1d", "1mo"):
+                yurl = f"https://{host}.finance.yahoo.com/v8/finance/chart/{sid}{ext}?range=7y&interval={interval}&events=splits"
+                for att in range(2):
+                    try:
+                        yrsp = ys.get(yurl, timeout=12)
+                        if yrsp.status_code == 429:
+                            time.sleep(0.7 * (att + 1))
+                            continue
+                        if yrsp.status_code != 200:
+                            break
+                        rlist = yrsp.json().get("chart", {}).get("result")
+                        if not rlist:
+                            break
+                        yjs = rlist[0]
+                        meta = yjs.get("meta") or {}
+                        ts_l = yjs.get("timestamp") or []
+                        qt = (yjs.get("indicators", {}).get("quote") or [{}])[0]
+                        hi_l, lo_l = qt.get("high") or [], qt.get("low") or []
+                        op_l, cl_l = qt.get("open") or [], qt.get("close") or []
+                        vol_l = qt.get("volume") or []
+                        sps = sorted((yjs.get("events", {}).get("splits") or {}).values(), key=lambda x: x.get("date", 0))
+                        if not ts_l:
+                            break
+                        by_y_m: Dict[int, List[Tuple[int, float, float]]] = {}
+                        m_oc: Dict[str, Tuple[float, float]] = {}
+                        has_sp_yr = {dt.datetime.fromtimestamp(sp["date"], tw_tz).year: True for sp in sps if "date" in sp}
+                        valid_daily_liq: List[Tuple[float, float]] = []
+                        for i_t, t_v in enumerate(ts_l):
+                            h_v = hi_l[i_t] if i_t < len(hi_l) else None
+                            l_v = lo_l[i_t] if i_t < len(lo_l) else None
+                            o_v = op_l[i_t] if i_t < len(op_l) else None
+                            c_v = cl_l[i_t] if i_t < len(cl_l) else None
+                            v_v = vol_l[i_t] if i_t < len(vol_l) else None
+                            dt_tw = dt.datetime.fromtimestamp(t_v, tw_tz)
+                            yv, mv = dt_tw.year, dt_tw.month
+                            if h_v is not None and l_v is not None and h_v > 0 and l_v > 0 and val_start_yr <= yv <= curr_cal_yr:
+                                by_y_m.setdefault(yv, []).append((t_v, float(l_v), float(h_v)))
+                            if c_v is not None and c_v > 0 and yv >= curr_cal_yr - 2:
+                                ym_key = f"{yv:04d}-{mv:02d}"
+                                ov_f = float(o_v) if (o_v is not None and o_v > 0) else float(c_v)
+                                if ym_key not in m_oc:
+                                    m_oc[ym_key] = (ov_f, float(c_v))
                                 else:
-                                    al.append(ml_v)
-                                    ah.append(mh_v)
-                            lo_f, hi_f = min(al) * fac, max(ah) * fac
-                        else:
-                            lo_f = min(x[1] for x in ml) * fac
-                            hi_f = max(x[2] for x in ml) * fac
-                        if hi_f >= lo_f > 0:
-                            out_m[yv] = (round(lo_f, 2), round(hi_f, 2))
-                    if out_m:
-                        return sid, out_m, m_oc
-                except Exception:
-                    time.sleep(0.25)
-        return sid, {}, {}
+                                    m_oc[ym_key] = (m_oc[ym_key][0], float(c_v))
+                            if interval == "1d" and c_v is not None and c_v > 0 and v_v is not None and v_v >= 0:
+                                valid_daily_liq.append((float(v_v), float(c_v)))
+                        out_m: Dict[int, Tuple[float, float]] = {}
+                        for yv, ml in by_y_m.items():
+                            y_end = int(dt.datetime(yv, 12, 31, 23, 59, 59, tzinfo=tw_tz).timestamp())
+                            fac = 1.0
+                            for sp in sps:
+                                num, den = sp.get("numerator") or 1.0, sp.get("denominator") or 1.0
+                                if sp.get("date", 0) > y_end and den > 0:
+                                    fac *= (num / den)
+                            unrec = midyear_split_map.get((sid, yv))
+                            if unrec and not has_sp_yr.get(yv):
+                                med_h = float(statistics.median([x[2] for x in ml]))
+                                al, ah = [], []
+                                for _, ml_v, mh_v in ml:
+                                    if mh_v > med_h * 1.45:
+                                        al.append(ml_v / unrec)
+                                        ah.append(mh_v / unrec)
+                                    else:
+                                        al.append(ml_v)
+                                        ah.append(mh_v)
+                                lo_f, hi_f = min(al) * fac, max(ah) * fac
+                            else:
+                                lo_f = min(x[1] for x in ml) * fac
+                                hi_f = max(x[2] for x in ml) * fac
+                            if hi_f >= lo_f > 0:
+                                out_m[yv] = (round(lo_f, 2), round(hi_f, 2))
+                        if out_m:
+                            ftd_ts = meta.get("firstTradeDate")
+                            ftd_str = dt.datetime.fromtimestamp(ftd_ts, tw_tz).strftime("%Y-%m-%d") if ftd_ts else None
+                            avg_vol_lots = None
+                            avg_turn_m = None
+                            if interval == "1d" and valid_daily_liq:
+                                # Exclude trailing zero-volume partial tick if >20 bars exist
+                                if len(valid_daily_liq) > 20 and valid_daily_liq[-1][0] == 0:
+                                    liq_tail = valid_daily_liq[-21:-1]
+                                else:
+                                    liq_tail = valid_daily_liq[-20:]
+                                avg_vol_lots = round(sum(x[0] for x in liq_tail) / len(liq_tail) / 1000.0, 1)
+                                avg_turn_m = round(sum(x[0] * x[1] for x in liq_tail) / len(liq_tail) / 1e6, 2)
+                            liq_meta = {
+                                "first_trade_date": ftd_str,
+                                "avg_vol_20d_lots": avg_vol_lots,
+                                "avg_turnover_20d_m": avg_turn_m,
+                            }
+                            return sid, out_m, m_oc, liq_meta
+                    except Exception:
+                        time.sleep(0.25)
+        return sid, {}, {}, {}
 
     y_hl_all: Dict[str, Dict[int, Tuple[float, float]]] = {}
     y_oc_all: Dict[str, Dict[str, Tuple[float, float]]] = {}
+    y_liq_updates = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
-        for sid, ymap, ocmap in ex.map(_fetch_y_hl, enumerate(all_codes)):
+        for sid, ymap, ocmap, liq_meta in ex.map(_fetch_y_hl, enumerate(all_codes)):
             y_hl_all[sid] = ymap
             y_oc_all[sid] = ocmap
+            if liq_meta:
+                y_liq_updates.append((
+                    liq_meta.get("first_trade_date"),
+                    liq_meta.get("avg_vol_20d_lots"),
+                    liq_meta.get("avg_turnover_20d_m"),
+                    sid,
+                ))
+    if y_liq_updates:
+        conn.executemany(
+            "UPDATE companies SET first_trade_date=?, avg_vol_20d_lots=?, avg_turnover_20d_m=? WHERE stock_id=?",
+            y_liq_updates,
+        )
 
     val_rows = []
     cp_rows = []
@@ -1208,8 +1414,188 @@ def verify_ch22_candidates_in_db(db_path: str = DB_PATH) -> int:
     return ok_cnt
 
 
+def enrich_freedom_books_in_db(db_path: str = DB_PATH) -> None:
+    """
+    In-place enrichment for existing data/tw_six_indicators.db:
+      - Adds Freedom Books columns (via init_db)
+      - Fetches AccountsReceivableTurnover, AccountsReceivableTurnoverDay,
+        FinancingCashflow, DebtRatio from mopsfin.twse.com.tw/compare/data
+      - Fetches latest-quarter BalanceSheet cash/fin_debt/assets/liab snapshot
+        from mopsfin.twse.com.tw/compare/report
+      - Fetches first_trade_date, avg_vol_20d_lots, avg_turnover_20d_m via Yahoo
+        (range=3mo&interval=1d), with fallback to data/prices_10y.db if present.
+    Strictly preserves existing close_price, price_date, twse_pe, and bs_detail_checked!
+    """
+    t0 = time.time()
+    conn = sqlite3.connect(db_path)
+    init_db(conn)
+    conn.row_factory = sqlite3.Row
+    comps = {
+        r["stock_id"]: dict(r)
+        for r in conn.execute("SELECT stock_id, market, price_date, is_financial FROM companies ORDER BY stock_id").fetchall()
+    }
+    row_rng = conn.execute("SELECT MIN(yq) AS min_yq, MAX(yq) AS max_yq FROM quarterly_financials").fetchone()
+    min_yq = str(row_rng["min_yq"])
+    lat_yq = str(row_rng["max_yq"])
+    all_codes = sorted(comps.keys())
+    print(f"[enrich-books] Enriching {len(all_codes)} companies ({min_yq}..{lat_yq}) in {db_path}...", flush=True)
+
+    # 1. mopsfin 4 quarterly series
+    items = ["AccountsReceivableTurnover", "AccountsReceivableTurnoverDay", "FinancingCashflow", "DebtRatio"]
+    mf: Dict[str, Dict[Tuple[str, str], float]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        fmap = {
+            ex.submit(fetch_mopsfin_metric_all, make_session(), it, all_codes, min_yq, None): it
+            for it in items
+        }
+        for fut in concurrent.futures.as_completed(fmap):
+            it = fmap[fut]
+            mf[it] = fut.result()
+            print(f"   mopsfin {it:28s}: {len(mf[it]):,} pts", flush=True)
+
+    # 2. mopsfin BalanceSheet snapshot for latest quarter
+    print(f"   Fetching mopsfin BalanceSheet snapshot for {lat_yq}...", flush=True)
+    nonfin_codes = [sid for sid in all_codes if not comps[sid]["is_financial"]]
+    bs_snap = fetch_mopsfin_bs_snapshot(nonfin_codes, lat_yq)
+    print(f"   mopsfin BalanceSheet snapshot ({lat_yq}): {len(bs_snap):,} non-fin companies", flush=True)
+
+    existing_keys = [
+        (r["stock_id"], r["yq"])
+        for r in conn.execute("SELECT stock_id, yq FROM quarterly_financials").fetchall()
+    ]
+    q_updates = []
+    for sid, yq in existing_keys:
+        ar_t = mf["AccountsReceivableTurnover"].get((sid, yq))
+        ar_d = mf["AccountsReceivableTurnoverDay"].get((sid, yq))
+        fincf = mf["FinancingCashflow"].get((sid, yq))
+        debt_r = mf["DebtRatio"].get((sid, yq))
+        snap = bs_snap.get(sid, {}) if yq == lat_yq else {}
+        q_updates.append((
+            ar_t,
+            ar_d,
+            fincf,
+            debt_r,
+            snap.get("bs_cash"),
+            snap.get("bs_fin_debt"),
+            snap.get("bs_total_assets"),
+            snap.get("bs_total_liab"),
+            sid,
+            yq,
+        ))
+    conn.executemany(
+        """
+        UPDATE quarterly_financials
+        SET ar_turnover=?, ar_days=?, fin_cashflow=?, debt_ratio=?,
+            bs_cash=?, bs_fin_debt=?, bs_total_assets=?, bs_total_liab=?
+        WHERE stock_id=? AND yq=?
+        """,
+        q_updates,
+    )
+    conn.commit()
+    print(f"   Updated {len(q_updates):,} quarterly_financials rows.", flush=True)
+
+    # 3. Yahoo 3mo daily liquidity + firstTradeDate (strictly without altering close_price/price_date)
+    tw_tz = dt.timezone(dt.timedelta(hours=8))
+    tl = threading.local()
+
+    def _get_ys() -> requests.Session:
+        if not hasattr(tl, "s"):
+            ys = requests.Session()
+            ys.headers.update({"User-Agent": "Mozilla/5.0"})
+            ad = requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=8)
+            ys.mount("https://", ad)
+            tl.s = ys
+        return tl.s
+
+    def _fetch_liq(idx_sid: Tuple[int, str]) -> Tuple[str, Optional[str], Optional[float], Optional[float]]:
+        idx, sid = idx_sid
+        mkt = comps[sid]["market"]
+        exts = (".TW", ".TWO") if mkt == "twse" else (".TWO", ".TW")
+        host = "query1" if idx % 2 == 0 else "query2"
+        ys = _get_ys()
+        for ext in exts:
+            url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{sid}{ext}?range=3mo&interval=1d"
+            for att in range(2):
+                try:
+                    r = ys.get(url, timeout=10)
+                    if r.status_code == 429:
+                        time.sleep(0.6 * (att + 1))
+                        continue
+                    if r.status_code != 200:
+                        break
+                    rlist = r.json().get("chart", {}).get("result")
+                    if not rlist:
+                        break
+                    yjs = rlist[0]
+                    meta = yjs.get("meta") or {}
+                    ftd_ts = meta.get("firstTradeDate")
+                    ftd_str = dt.datetime.fromtimestamp(ftd_ts, tw_tz).strftime("%Y-%m-%d") if ftd_ts else None
+                    qt = (yjs.get("indicators", {}).get("quote") or [{}])[0]
+                    cl_l = qt.get("close") or []
+                    vol_l = qt.get("volume") or []
+                    ts_l = yjs.get("timestamp") or []
+                    valid_bars = []
+                    for i_t, t_v in enumerate(ts_l):
+                        c_v = cl_l[i_t] if i_t < len(cl_l) else None
+                        v_v = vol_l[i_t] if i_t < len(vol_l) else None
+                        d_str = dt.datetime.fromtimestamp(t_v, tw_tz).strftime("%Y-%m-%d")
+                        if c_v is not None and c_v > 0 and v_v is not None and v_v >= 0:
+                            valid_bars.append((d_str, float(v_v), float(c_v)))
+                    if len(valid_bars) > 20 and valid_bars[-1][1] == 0:
+                        tail = valid_bars[-21:-1]
+                    else:
+                        tail = valid_bars[-20:]
+                    avg_vol = round(sum(x[1] for x in tail) / len(tail) / 1000.0, 1) if tail else None
+                    avg_turn = round(sum(x[1] * x[2] for x in tail) / len(tail) / 1e6, 2) if tail else None
+                    if ftd_str or avg_vol is not None:
+                        return sid, ftd_str, avg_vol, avg_turn
+                except Exception:
+                    time.sleep(0.25)
+        return sid, None, None, None
+
+    print(f"   Fetching Yahoo 3mo daily liquidity & firstTradeDate for {len(nonfin_codes)} non-fin companies...", flush=True)
+    liq_map: Dict[str, Tuple[Optional[str], Optional[float], Optional[float]]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+        for sid, ftd, av, at in ex.map(_fetch_liq, enumerate(nonfin_codes)):
+            if ftd or av is not None:
+                liq_map[sid] = (ftd, av, at)
+
+    # Fallback to local prices_10y.db for any missing ticker
+    px10_path = os.path.join(DATA_DIR, "prices_10y.db")
+    missing_liq = [sid for sid in nonfin_codes if sid not in liq_map or liq_map[sid][1] is None]
+    if missing_liq and os.path.exists(px10_path):
+        pconn = sqlite3.connect(f"file:{px10_path}?mode=ro", uri=True)
+        for sid in missing_liq:
+            rows = pconn.execute(
+                "SELECT trade_date, close_raw, volume FROM daily_prices WHERE stock_id=? AND trade_date<='2026-12-28' AND close_raw>0 AND volume IS NOT NULL ORDER BY trade_date DESC LIMIT 20",
+                (sid,),
+            ).fetchall()
+            ftd_row = pconn.execute("SELECT MIN(trade_date) FROM daily_prices WHERE stock_id=?", (sid,)).fetchone()
+            prev_ftd = liq_map.get(sid, (None, None, None))[0]
+            ftd_use = prev_ftd or (ftd_row[0] if ftd_row else None)
+            if rows:
+                av = round(sum(r[2] for r in rows) / len(rows) / 1000.0, 1)
+                at = round(sum(r[2] * r[1] for r in rows) / len(rows) / 1e6, 2)
+                liq_map[sid] = (ftd_use, av, at)
+            elif ftd_use:
+                liq_map[sid] = (ftd_use, None, None)
+        pconn.close()
+
+    c_updates = [(v[0], v[1], v[2], sid) for sid, v in liq_map.items()]
+    if c_updates:
+        conn.executemany(
+            "UPDATE companies SET first_trade_date=?, avg_vol_20d_lots=?, avg_turnover_20d_m=? WHERE stock_id=?",
+            c_updates,
+        )
+        conn.commit()
+    conn.close()
+    print(f"[enrich-books] Done in {time.time() - t0:.1f}s | liq_updated={len(c_updates)}/{len(nonfin_codes)}", flush=True)
+
+
 if __name__ == "__main__":
     if "--verify-ch22" in sys.argv:
         verify_ch22_candidates_in_db(DB_PATH)
+    elif "--enrich-books" in sys.argv:
+        enrich_freedom_books_in_db(DB_PATH)
     else:
         main()

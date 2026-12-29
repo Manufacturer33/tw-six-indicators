@@ -9,3 +9,5 @@ data/*.db-wal
 data/raw/
 data/backtest_10y_results.json
 data/scored_market.json
+audits/
+

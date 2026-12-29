@@ -108,6 +108,7 @@ def get_val_view(s: Dict[str, Any], val_horizon: str = "curr") -> Dict[str, Any]
 def compact_stock(s: Dict[str, Any], val_horizon: str = "curr") -> Dict[str, Any]:
     items = s.get("items", {})
     vv = get_val_view(s, val_horizon)
+    fh = s.get("financial_health") or {}
     return {
         "stock_id": s["stock_id"],
         "name": s["name"],
@@ -143,6 +144,12 @@ def compact_stock(s: Dict[str, Any], val_horizon: str = "curr") -> Dict[str, Any
         "grades": {k: items[k]["grade"] for k in items} if items else {},
         "scores": {k: items[k]["score"] for k in items} if items else {},
         "warning_count": len(s.get("aux_warnings", [])),
+        "market_cap_yi": fh.get("market_cap_yi"),
+        "avg_vol_20d_lots": fh.get("avg_vol_20d_lots"),
+        "avg_turnover_20d_m": fh.get("avg_turnover_20d_m"),
+        "listing_years": fh.get("listing_years"),
+        "dilution_3y_pct": fh.get("dilution_3y_pct"),
+        "ocf_to_ni_pct": fh.get("ocf_to_ni_pct"),
     }
 
 
@@ -329,6 +336,8 @@ def api_market(
     min_score: Optional[float] = Query(None),
     min_upside: Optional[float] = Query(None),
     max_upside: Optional[float] = Query(None),
+    min_mcap: Optional[float] = Query(None),
+    min_vol20: Optional[float] = Query(None),
     val_band: str = Query(""),
     val_horizon: str = Query("curr"),
     investable_only: bool = Query(False),
@@ -337,11 +346,13 @@ def api_market(
     exclude_construction: bool = Query(False),
     exclude_ky: bool = Query(False),
     exclude_exempt: bool = Query(False),
+    no_3y_dilution: bool = Query(False),
+    exclude_new_ipo: bool = Query(False),
     include_partial: bool = Query(False),
     sort: str = Query("avg_score"),
     order: str = Query("desc"),
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=10, le=200),
+    page_size: int = Query(50, ge=10, le=500),
 ):
     rows = []
     q_raw = q.strip()
@@ -384,6 +395,23 @@ def api_market(
         if max_upside is not None:
             up_v = vv["upside_pct"]
             if up_v is None or up_v > max_upside:
+                continue
+        fh = s.get("financial_health") or {}
+        if min_mcap is not None:
+            mc_v = fh.get("market_cap_yi")
+            if mc_v is None or mc_v < min_mcap:
+                continue
+        if min_vol20 is not None:
+            vv20 = fh.get("avg_vol_20d_lots")
+            if vv20 is None or vv20 < min_vol20:
+                continue
+        if no_3y_dilution:
+            d3_v = fh.get("dilution_3y_pct")
+            if d3_v is None or d3_v > 0.5:
+                continue
+        if exclude_new_ipo:
+            ly_v = fh.get("listing_years")
+            if ly_v is not None and ly_v < 2.0:
                 continue
         if exclude_construction and s.get("is_construction"):
             continue
@@ -428,6 +456,12 @@ def api_market(
         if sort == "val_upside_pct":
             v = get_val_view(s, hz_mode)["upside_pct"]
             return (present(v), v if v is not None else (999999 if not reverse else -999999), s["stock_id"])
+        if sort == "market_cap_yi":
+            v = (s.get("financial_health") or {}).get("market_cap_yi")
+            return (present(v), v if v is not None else -1, s["stock_id"])
+        if sort == "avg_vol_20d_lots":
+            v = (s.get("financial_health") or {}).get("avg_vol_20d_lots")
+            return (present(v), v if v is not None else -1, s["stock_id"])
         if sort == "close_price":
             v = s.get("close_price")
             return (present(v), v if v is not None else -1, s["stock_id"])

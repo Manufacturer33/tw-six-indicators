@@ -42,9 +42,13 @@
       strict_only: false,
       sweet_spot_only: false,
       val_band: "",
+      min_mcap: "",
+      min_vol20: "",
       exclude_construction: false,
       exclude_ky: false,
       exclude_exempt: false,
+      no_3y_dilution: false,
+      exclude_new_ipo: false,
       sort: "avg_score",
       order: "desc",
       page: 1,
@@ -969,6 +973,7 @@
             <button type="button" class="history-toggle-btn ${lv.peWin === "5y" ? "active" : ""}" data-val-pewin="5y">近 5 年 PE</button>
             <button type="button" class="history-toggle-btn ${lv.peWin === "3y" ? "active" : ""}" data-val-pewin="3y" ${lv.has3y ? "" : "disabled title='近3年有效正獲利不足2年'"}>近 3 年 PE</button>
           </div>
+          ${v.pe_5y_3y_identical ? `<span class="tag" style="font-size:11px;" title="此股有效完整財報年度僅 ${v.pe_valid_years_5y || 3} 年（未滿 4 年），近 5 年與近 3 年 PE 樣本完全相同，切換後目標價不變屬正常現象">5Y/3Y 樣本相同（${v.pe_valid_years_5y || 3}年）</span>` : ""}
         </div>
       </div>
 
@@ -1153,6 +1158,151 @@
     }
   }
 
+  function renderFreedomBooksSection(s) {
+    const fh = s.financial_health;
+    if (!fh) return "";
+    const qs = s.quarters_6 || [];
+    const fmtM = (v) => (v !== null && v !== undefined ? `${fmtNum(v, 0)} M` : "—");
+    const fmtSignedM = (v) => (v !== null && v !== undefined ? `${v > 0 ? "+" : ""}${fmtNum(v, 0)} M` : "—");
+
+    const qRows = qs.slice().reverse().map((q) => {
+      const gmColor = q.gross_margin !== null && q.gross_margin !== undefined ? "var(--navy)" : "var(--text-muted)";
+      return `
+        <tr>
+          <td>${esc(q.yq)}</td>
+          <td class="num" style="color:${gmColor};">${q.gross_margin !== null && q.gross_margin !== undefined ? `${fmtNum(q.gross_margin, 1)}%` : "—"}</td>
+          <td class="num">${q.op_margin !== null && q.op_margin !== undefined ? `${fmtNum(q.op_margin, 1)}%` : "—"}</td>
+          <td class="num">${q.net_margin !== null && q.net_margin !== undefined ? `${fmtNum(q.net_margin, 1)}%` : "—"}</td>
+          <td class="num">${q.inv_to_rev_pct !== null && q.inv_to_rev_pct !== undefined ? `${fmtNum(q.inv_to_rev_pct, 1)}%` : "—"}</td>
+          <td class="num">${q.ar_turnover !== null && q.ar_turnover !== undefined ? fmtNum(q.ar_turnover, 2) : "—"}</td>
+          <td class="num">${q.ar_days !== null && q.ar_days !== undefined ? `${fmtNum(q.ar_days, 1)}日` : "—"}</td>
+        </tr>`;
+    }).join("");
+
+    let arNote = "應收週轉與存貨營收比供交叉核對毛利變化；10 年回測顯示單季應收驟降受旺季扭曲，連 2 季累計下滑 ≧ 20% 才是真警訊。";
+    if (fh.ar_2q_change_pct !== null && fh.ar_2q_change_pct !== undefined) {
+      if (fh.ar_2q_change_pct <= -20) {
+        arNote = `⚠ 近 2 季應收週轉累計下滑 <strong>${fmtNum(fh.ar_2q_change_pct, 1)}%</strong>，請對照存貨營收比與毛利率是否同步轉弱，提防塞貨或延票風險。`;
+      } else {
+        arNote = `近 2 季應收週轉累計變動 <strong>${fh.ar_2q_change_pct >= 0 ? "+" : ""}${fmtNum(fh.ar_2q_change_pct, 1)}%</strong>（連 2 季跌 ≧ 20% 才觸發警示；未將單季旺季出貨扭曲納入紅燈）。`;
+      }
+    }
+
+    const ocfNi = fh.ocf_to_ni_pct;
+    const ocfCls = ocfNi === null || ocfNi === undefined ? "" : (ocfNi >= 80 ? "good" : (ocfNi <= 0 ? "bad" : "warn"));
+    const ocfText = ocfNi !== null && ocfNi !== undefined ? `${fmtNum(ocfNi, 1)}%` : (fh.ni_4q_m !== null && fh.ni_4q_m <= 0 ? "淨利≦0" : "—");
+
+    const d1 = fh.dilution_1y_pct;
+    const d3 = fh.dilution_3y_pct;
+    const dilCls = (d3 !== null && d3 !== undefined && d3 > 15) || (d1 !== null && d1 !== undefined && d1 > 5)
+      ? "bad"
+      : (d3 !== null && d3 !== undefined && d3 <= 0.5 ? "good" : "");
+    const dilText = `${d1 !== null && d1 !== undefined ? `${d1 > 0 ? "+" : ""}${fmtNum(d1, 1)}%` : "—"} / ${d3 !== null && d3 !== undefined ? `${d3 > 0 ? "+" : ""}${fmtNum(d3, 1)}%` : "—"}`;
+
+    const netCash = fh.net_cash_m;
+    const cashCls = netCash === null || netCash === undefined ? "" : (netCash >= 0 ? "good" : "warn");
+    const debtRatioText = fh.debt_ratio_pct !== null && fh.debt_ratio_pct !== undefined ? `${fmtNum(fh.debt_ratio_pct, 1)}%` : "—";
+    const finDebtRatioText = fh.fin_debt_to_assets_pct !== null && fh.fin_debt_to_assets_pct !== undefined ? `${fmtNum(fh.fin_debt_to_assets_pct, 1)}%` : "—";
+
+    let cfTag = `<span class="tag">資料計算中</span>`;
+    const ocf4 = fh.ocf_4q_m;
+    const fcf4 = fh.fcf_4q_m;
+    const fin4 = fh.fincf_4q_m;
+    if (ocf4 !== null && fcf4 !== null && fin4 !== null) {
+      if (ocf4 > 0 && fcf4 > 0 && fin4 <= 0) {
+        cfTag = `<span class="tag tag-pass">本業造血・還債配息型</span>`;
+      } else if (ocf4 > 0 && fcf4 > 0 && fin4 > 0) {
+        cfTag = `<span class="tag">本業造血・外部籌資擴充</span>`;
+      } else if (ocf4 > 0 && fcf4 <= 0) {
+        cfTag = `<span class="tag tag-warn">本業獲現・資本支出高峰</span>`;
+      } else if (ocf4 <= 0 && fcf4 < 0 && fin4 > 0) {
+        cfTag = `<span class="tag" style="background:#fff1f2;color:var(--g-c-fg);border-color:var(--g-c-bd);">籌資支撐燒錢警戒</span>`;
+      } else {
+        cfTag = `<span class="tag tag-warn">現金淨流出觀察</span>`;
+      }
+    }
+
+    return `
+      <div class="card fb-card">
+        <div class="section-title">
+          <span>《講堂 × 世界》盈餘品質、現金三管道與正港金融負債</span>
+          <span class="section-note">輔助診斷（不改變原書六大指標分數與雙軸甜蜜點門檻）· 金額單位：百萬元</span>
+        </div>
+        <div class="val-split-grid">
+          <div class="val-subcard">
+            <div class="val-subtitle">
+              <span>近 6 季三率、存貨營收比與應收週轉</span>
+              <span class="section-note" style="font-weight:500;">毛利 / 營益 / 淨利同看</span>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table fb-table">
+                <thead>
+                  <tr>
+                    <th>季度</th>
+                    <th class="num">毛利率</th>
+                    <th class="num">營益率</th>
+                    <th class="num">淨利率</th>
+                    <th class="num" title="期末存貨 ÷ 單季營收">存貨營收比</th>
+                    <th class="num" title="應收帳款週轉率（次/季）">應收週轉</th>
+                    <th class="num">收現天數</th>
+                  </tr>
+                </thead>
+                <tbody>${qRows}</tbody>
+              </table>
+            </div>
+            <div class="fb-note">${arNote}</div>
+          </div>
+
+          <div class="val-subcard">
+            <div class="val-subtitle">
+              <span>含金量、稀釋與負債結構（${esc(fh.bs_yq || s.yq)}）</span>
+              ${cfTag}
+            </div>
+            <div class="fb-kpi-mini-grid">
+              <div class="fb-kpi-tile ${ocfCls}">
+                <div class="fb-kpi-label">近 4 季盈餘含金量（OCF/淨利）</div>
+                <div class="fb-kpi-val">${esc(ocfText)}</div>
+                <div class="fb-kpi-sub">10年回測不設硬門檻；&lt;0 且淨利&gt;0 觸發警示</div>
+              </div>
+              <div class="fb-kpi-tile ${dilCls}">
+                <div class="fb-kpi-label">股本膨脹率（1年 / 3年）</div>
+                <div class="fb-kpi-val">${esc(dilText)}</div>
+                <div class="fb-kpi-sub">3年零膨脹 OOS 強勢；3年 &gt;15% 觸發警示</div>
+              </div>
+              <div class="fb-kpi-tile ${cashCls}">
+                <div class="fb-kpi-label">帳上現金 vs 正港金融負債</div>
+                <div class="fb-kpi-val" style="font-size:13px;">${fmtM(fh.cash_m)} / ${fmtM(fh.fin_debt_m)}</div>
+                <div class="fb-kpi-sub">淨現金 ${fmtSignedM(netCash)}（已排除 IFRS 16 租賃負債）</div>
+              </div>
+              <div class="fb-kpi-tile">
+                <div class="fb-kpi-label">總負債比 / 金融債占總資產</div>
+                <div class="fb-kpi-val">${esc(debtRatioText)} / ${esc(finDebtRatioText)}</div>
+                <div class="fb-kpi-sub">營業負債 ${fmtM(fh.op_liab_m)}（應付／預收／租賃等）</div>
+              </div>
+            </div>
+            <div class="val-formula-list">
+              <div class="val-formula-row">
+                <span>① 近 4 季營業現金流（OCF）</span>
+                <strong class="tabular" style="color:${(ocf4 ?? 0) >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${fmtSignedM(ocf4)}</strong>
+              </div>
+              <div class="val-formula-row">
+                <span>② 近 4 季投資現金流（ICF）</span>
+                <strong class="tabular">${fmtSignedM(fh.icf_4q_m)}</strong>
+              </div>
+              <div class="val-formula-row">
+                <span>③ 近 4 季自由現金流（FCF = OCF + ICF）</span>
+                <strong class="tabular" style="color:${(fcf4 ?? 0) >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${fmtSignedM(fcf4)}</strong>
+              </div>
+              <div class="val-formula-row">
+                <span>④ 近 4 季籌資現金流（FinCF）</span>
+                <strong class="tabular">${fmtSignedM(fin4)}</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }
+
   function renderStockHealth(s) {
     const container = document.getElementById("health-content");
     const inPk = state.pkIds.includes(s.stock_id);
@@ -1184,11 +1334,12 @@
     const revPeriods = s.rev_periods_6 || [];
     const qs = s.quarters_6 || [];
     const q4 = qs.slice(-4);
+    const fh = s.financial_health || {};
 
     // Auxiliary warnings
     const warns = s.aux_warnings || [];
     const warnHtml = warns.length === 0
-      ? `<div class="warnings-bar">✓ 原書第 22–23 章四項輔助排雷檢核（股本稀釋 / 業外占比 / 無形暴增 / 重資產含金量）目前無異常警示</div>`
+      ? `<div class="warnings-bar">✓ 原書第 22–23 章與《講堂 × 世界》八項輔助排雷檢核（股本稀釋 / 業外占比 / 無形暴增 / 盈餘含金量 / 應收連降 / 籌資燒錢）目前無異常警示</div>`
       : `<div class="warnings-list">
           ${warns.map((w) => `<div class="warning-card"><strong>⚠ ${esc(w.title)}</strong><span>${esc(w.detail)}</span></div>`).join("")}
         </div>`;
@@ -1267,13 +1418,16 @@
       <tr>
         <td>${esc(q.yq)}</td>
         <td class="num">${fmtNum(q.rev_m, 1)}</td>
+        <td class="num">${q.gross_margin !== null && q.gross_margin !== undefined ? `${fmtNum(q.gross_margin, 2)}%` : "—"}</td>
         <td class="num">${fmtNum(q.op_margin, 2)}%</td>
         <td class="num" style="color:${(q.ni_yoy ?? 0) >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${q.ni_yoy !== null ? `${q.ni_yoy >= 0 ? "+" : ""}${fmtNum(q.ni_yoy, 1)}%` : "—"}</td>
         <td class="num">${fmtNum(q.eps, 2)}</td>
         <td class="num">${fmtNum(q.inv_turnover, 2)}</td>
+        <td class="num">${q.ar_turnover !== null && q.ar_turnover !== undefined ? fmtNum(q.ar_turnover, 2) : "—"}</td>
         <td class="num">${fmtNum(q.ocf_m, 1)}</td>
         <td class="num">${fmtNum(q.icf_m, 1)}</td>
         <td class="num" style="font-weight:700;color:${(q.fcf_m ?? 0) >= 0 ? "var(--g-aa-fg)" : "var(--g-c-fg)"};">${fmtNum(q.fcf_m, 1)}</td>
+        <td class="num">${q.fincf_m !== null && q.fincf_m !== undefined ? fmtNum(q.fincf_m, 1) : "—"}</td>
       </tr>`).join("");
 
     const lvHero = computeLiveValuation(s);
@@ -1291,6 +1445,7 @@
               ${s.is_construction ? `<span class="tag tag-const">營建業（完工波動）</span>` : ""}
               ${s.active_indicators === 5 ? `<span class="tag">5 項平均（免評存貨）</span>` : ""}
               ${s.in_review_band ? `<span class="tag tag-warn">2.8–3.2 臨界複核區</span>` : ""}
+              ${fh.listing_years !== null && fh.listing_years !== undefined && fh.listing_years < 2.0 ? `<span class="tag tag-warn" title="10年回測顯示樣本內新掛牌未滿2年股較弱勢">新掛牌 ${fh.listing_years.toFixed(1)} 年</span>` : ""}
               <span id="hero-sweet-slot">${lvHero && lvHero.sweetSpot && !lvHero.isCustom ? `<span class="tag tag-pass" title="格局≧3.0 ＋ 高把握度 ＋ 距低點L≧-20%且低於中線M">★ 雙軸甜蜜點（${lvHero.targetYear}E）</span>` : ""}</span>
             </div>
 
@@ -1298,6 +1453,10 @@
               <div>
                 <div class="mini-stat-label">最新收盤價</div>
                 <div class="mini-stat-val">${fmtPrice(s.close_price)}</div>
+              </div>
+              <div>
+                <div class="mini-stat-label">市值 / 20日均量</div>
+                <div class="mini-stat-val" style="font-size:14.5px;padding-top:2px;">${fh.market_cap_yi !== null && fh.market_cap_yi !== undefined ? `${fmtNum(fh.market_cap_yi, 1)}億` : "—"} / ${fh.avg_vol_20d_lots !== null && fh.avg_vol_20d_lots !== undefined ? `${fmtNum(fh.avg_vol_20d_lots, 0)}張` : "—"}</div>
               </div>
               <div>
                 <div class="mini-stat-label">近四季 EPS</div>
@@ -1367,6 +1526,8 @@
 
       ${s.valuation ? `<div id="health-valuation-card" class="card val-card">${renderValuationSection(s)}</div>` : ""}
 
+      ${renderFreedomBooksSection(s)}
+
       <div class="card" style="margin-top:16px;">
         <div class="section-title">
           <span>同業基準對照（Ch.27）</span>
@@ -1390,8 +1551,8 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>季度</th><th class="num">營收</th><th class="num">營益率</th><th class="num">淨利YoY</th>
-                  <th class="num">EPS</th><th class="num">存貨週轉</th><th class="num">營業CF</th><th class="num">投資CF</th><th class="num">自由CF</th>
+                  <th>季度</th><th class="num">營收</th><th class="num">毛利率</th><th class="num">營益率</th><th class="num">淨利YoY</th>
+                  <th class="num">EPS</th><th class="num">存貨週轉</th><th class="num">應收週轉</th><th class="num">營業CF</th><th class="num">投資CF</th><th class="num">自由CF</th><th class="num">籌資CF</th>
                 </tr>
               </thead>
               <tbody>${qRowsHtml}</tbody>
@@ -2167,7 +2328,7 @@
     syncGlobalHorizonUi();
     const m = state.market;
     const tbody = document.getElementById("mk-tbody");
-    tbody.innerHTML = `<tr><td colspan="17" class="center" style="padding:28px;"><span class="spinner"></span> 載入中…</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="19" class="center" style="padding:28px;"><span class="spinner"></span> 載入中…</td></tr>`;
 
     const qs = new URLSearchParams({
       q: m.q,
@@ -2177,9 +2338,13 @@
       sweet_spot_only: String(m.sweet_spot_only),
       val_band: m.val_band || "",
       val_horizon: state.valHorizon || "curr",
+      min_mcap: m.min_mcap || "",
+      min_vol20: m.min_vol20 || "",
       exclude_construction: String(m.exclude_construction),
       exclude_ky: String(m.exclude_ky),
       exclude_exempt: String(m.exclude_exempt),
+      no_3y_dilution: String(m.no_3y_dilution),
+      exclude_new_ipo: String(m.exclude_new_ipo),
       sort: m.sort,
       order: m.order,
       page: String(m.page),
@@ -2191,7 +2356,7 @@
     const rows = data.results || [];
 
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="17" class="center" style="padding:28px;color:var(--text-muted);">目前篩選條件無符合標的</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="19" class="center" style="padding:28px;color:var(--text-muted);">目前篩選條件無符合標的</td></tr>`;
     } else {
       tbody.innerHTML = rows.map((s) => {
         const g = s.grades || {};
@@ -2214,6 +2379,12 @@
         const dlCell = dlv !== null && dlv !== undefined
           ? `<span style="font-weight:700;color:${dlColor};" title="${esc(dlTitle)}">${dlv >= 0 ? "+" : ""}${fmtNum(dlv, 1)}%</span>`
           : "—";
+        const mcapCell = s.market_cap_yi !== null && s.market_cap_yi !== undefined
+          ? fmtNum(s.market_cap_yi, s.market_cap_yi >= 1000 ? 0 : 1)
+          : "—";
+        const volCell = s.avg_vol_20d_lots !== null && s.avg_vol_20d_lots !== undefined
+          ? `${fmtNum(s.avg_vol_20d_lots, 0)}張`
+          : "—";
         return `
           <tr>
             <td class="sticky-col">
@@ -2226,6 +2397,8 @@
             </td>
             <td style="font-size:12px;color:var(--text-muted);">${esc(s.industry)}</td>
             <td class="num">${fmtPrice(s.close_price)}</td>
+            <td class="num">${mcapCell}</td>
+            <td class="num" style="color:var(--text-muted);">${volCell}</td>
             <td class="num">${s.pe_ttm !== null ? `${fmtNum(s.pe_ttm, 1)}x` : "—"}</td>
             <td class="num" title="${s.est_eps !== null && s.est_eps !== undefined ? `${s.est_year}E EPS ${fmtNum(s.est_eps, 2)}元` : ""}">${s.forward_pe !== null && s.forward_pe !== undefined ? `${fmtNum(s.forward_pe, 1)}x` : "—"}</td>
             <td class="num">${dlCell}</td>
@@ -2323,9 +2496,13 @@
       sweet_spot_only: String(m.sweet_spot_only),
       val_band: m.val_band || "",
       val_horizon: state.valHorizon || "curr",
+      min_mcap: m.min_mcap || "",
+      min_vol20: m.min_vol20 || "",
       exclude_construction: String(m.exclude_construction),
       exclude_ky: String(m.exclude_ky),
       exclude_exempt: String(m.exclude_exempt),
+      no_3y_dilution: String(m.no_3y_dilution),
+      exclude_new_ipo: String(m.exclude_new_ipo),
       sort: m.sort,
       order: m.order,
       page: "1",
@@ -2334,7 +2511,8 @@
     const r = await fetch(`/api/market?${qs.toString()}`);
     const data = await r.json();
     const header = [
-      "代號", "名稱", "產業", "市場", "收盤價", "本益比", "近四季EPS",
+      "代號", "名稱", "產業", "市場", "收盤價", "市值(億)", "20日均量(張)", "掛牌年數", "3年股本膨脹%", "OCF/淨利%",
+      "本益比", "近四季EPS",
       "預估年度", "預估EPS", "預估本益比", "距低點L%", "距高點H%", "現價區間", "雙軸甜蜜點",
       "平均總分", "較上期", "營收", "營益率", "稅後淨利YoY", "EPS評等", "存貨周轉", "自由現金流", "通過門檻",
     ];
@@ -2343,7 +2521,8 @@
       const g = s.grades || {};
       lines.push([
         s.stock_id, s.name, s.industry, s.market,
-        s.close_price ?? "", s.pe_ttm ?? "", s.eps_ttm ?? "",
+        s.close_price ?? "", s.market_cap_yi ?? "", s.avg_vol_20d_lots ?? "", s.listing_years ?? "", s.dilution_3y_pct ?? "", s.ocf_to_ni_pct ?? "",
+        s.pe_ttm ?? "", s.eps_ttm ?? "",
         s.est_year ? `${s.est_year}E` : "", s.est_eps ?? "", s.forward_pe ?? "", s.val_dist_l_pct ?? "", s.val_dist_h_pct ?? "", s.val_zone_label ?? "", s.val_sweet_spot ? "Y" : "N",
         s.avg_score ?? "", s.score_delta ?? "",
         g.rev_yoy ?? "", g.op_margin ?? "", g.ni_yoy ?? "", g.eps ?? "", g.inv_turnover ?? "", g.fcf ?? "",
@@ -2412,6 +2591,23 @@
       });
     }
 
+    const minMcapSelect = document.getElementById("mk-min-mcap");
+    if (minMcapSelect) {
+      minMcapSelect.addEventListener("change", (e) => {
+        state.market.min_mcap = e.target.value;
+        state.market.page = 1;
+        loadMarketTable();
+      });
+    }
+    const minVolSelect = document.getElementById("mk-min-vol20");
+    if (minVolSelect) {
+      minVolSelect.addEventListener("change", (e) => {
+        state.market.min_vol20 = e.target.value;
+        state.market.page = 1;
+        loadMarketTable();
+      });
+    }
+
     const chipAll = document.getElementById("mk-chip-all");
     const chipInv = document.getElementById("mk-chip-inv");
     const chipStrict = document.getElementById("mk-chip-strict");
@@ -2419,6 +2615,8 @@
     const chipNoConst = document.getElementById("mk-chip-noconst");
     const chipNoKy = document.getElementById("mk-chip-noky");
     const chipNoEx = document.getElementById("mk-chip-noexempt");
+    const chipNoDil3y = document.getElementById("mk-chip-nodil3y");
+    const chipNoIpo2y = document.getElementById("mk-chip-noipo2y");
 
     const syncScoreChips = () => {
       chipAll.classList.toggle("active", !state.market.investable_only && !state.market.strict_only && !state.market.sweet_spot_only);
@@ -2463,6 +2661,7 @@
     }
 
     const bindToggle = (el, key) => {
+      if (!el) return;
       el.addEventListener("click", () => {
         state.market[key] = !state.market[key];
         state.market.page = 1;
@@ -2473,6 +2672,8 @@
     bindToggle(chipNoConst, "exclude_construction");
     bindToggle(chipNoKy, "exclude_ky");
     bindToggle(chipNoEx, "exclude_exempt");
+    bindToggle(chipNoDil3y, "no_3y_dilution");
+    bindToggle(chipNoIpo2y, "exclude_new_ipo");
 
     document.querySelectorAll("#market-stocks-view th.sortable").forEach((th) => {
       th.addEventListener("click", () => {
@@ -2702,6 +2903,56 @@
           title: "面額校正、主觀微調試算 & 歷次軌跡圖",
           def: "非 10 元面額股票（如 5536 面額 5 元、6415 面額 2.5 元）會自動反推有效股數校正。估價卡可手動調整營收 YoY、淨利率、稀釋或 PE 即時試算；下方軌跡圖以「零前視」還原近 12 期合理區間與當時股價。",
           kw: "面額校正 主觀微調 稀釋 軌跡圖 零前視 5536 6415",
+        },
+      ],
+    },
+    {
+      id: "freedom",
+      title: "《財務自由的講堂 × 世界》財報進階心法與 10 年實證取捨",
+      sub: "整合黃國華 2012 年兩本經典財報檢核方法，並經 2018–2026 共 107 期零前視反事實 A/B 回測篩選：有效者納入警示或選配篩選，傷害績效／回撤者絕不硬設門檻。",
+      items: [
+        {
+          title: "看財報三度與有罪推定",
+          def: "黃國華主張讀財報要具備「厚度（多季連貫）、廣度（同業橫比）、角度（從現金流與資產負債表反推動機）」，對異常數字先採「有罪推定」，找到合理解釋後才排除疑慮。",
+          kw: "厚度 廣度 角度 有罪推定 財報 講堂 世界",
+        },
+        {
+          title: "三率同看（毛利率／營益率／稅後淨利率）",
+          def: "毛利率看產品定價力與成本；營益率看本業控費（毛利升但營益跌需留意管銷／研發暴增）；稅後淨利率若遠高於營益率，需複核是否受業外收益、匯兌或一次處分干擾。",
+          kw: "毛利率 營益率 淨利率 三率",
+        },
+        {
+          title: "掠奪者警報：應收週轉連 2 季下滑（AR_TURNOVER_SLUMP）",
+          def: "應收帳款週轉率驟降（收現天數拉長）常見於塞貨認列營收或客戶延票。10 年回測發現「單季驟降 ≧ 20%」反而是旺季出貨扭曲（OOS 下季 αEW +5.48%），真正負面警訊是「連續 2 季累計下滑 ≧ 20%」（OOS αEW -2.09%、勝率 41.6%）。",
+          note: "只列輔助排雷警示，不扣原書六大指標分數。",
+          kw: "應收帳款 週轉率 收現天數 塞貨 AR_TURNOVER_SLUMP 掠奪者",
+        },
+        {
+          title: "私房指標：存貨營收比（inv_to_rev_pct）",
+          def: "期末存貨 ÷ 單季營收 (%)，用來檢視備貨是否超越營收成長速度。若存貨營收比持續升高，同時毛利率或應收週轉走弱，需留意去化放緩與跌價損失風險。",
+          kw: "存貨營收比 備貨 跌價 存貨",
+        },
+        {
+          title: "正港金融負債（排除 IFRS 16 租賃負債）",
+          def: "傳統總負債比混入應付帳款／合約負債等無息營業負債及 IFRS 16 租賃負債。本網站直接從官方資產負債表加總有息借款與公司債（排除租賃負債），再對照帳上現金計算淨現金與金融債占總資產比。",
+          kw: "金融負債 租賃負債 IFRS16 淨現金 營業負債 資產負債表",
+        },
+        {
+          title: "盈餘含金量與現金流三管道（OCF / ICF / FinCF）",
+          def: "拆解營業（OCF）、投資（ICF）、籌資（FinCF）三條現金流管道。新增 PAPER_PROFIT_OCF（近 4 季淨利 > 0 且 OCF ≦ 0）與 DEBT_FINANCED_BURN（OCF ≦ 0、FCF < 0 且 FinCF > 0，靠借錢或現增燒錢）兩項警示。",
+          note: "實證取捨：強制 OCF/淨利 ≧ 100% 會誤殺擴張期成長股（OOS 年化由 +21.42% 降至 +18.34%、MDD 擴大至 -28.46%），故僅列警示不設硬門檻。",
+          kw: "盈餘含金量 OCF ICF FCF FinCF 籌資 燒錢 PAPER_PROFIT_OCF DEBT_FINANCED_BURN",
+        },
+        {
+          title: "3 年股本稀釋與流動性參考（選配濾網）",
+          def: "CAPITAL_DILUTION_3Y 追蹤「近 3 年股本膨脹 > 15%」，補足 1 年 > 5% 漏掉的連續增資／CB 稀釋股（多抓出 178 檔）。10 年回測顯示 3 年零膨脹疊加雙軸甜蜜點 OOS 年化達 +29.18%（MAR 1.01）。全市場另提供市值(億)與 20 日均量欄位／篩選。",
+          note: "強制限制市值 ≧ 50 億或 20 日均量 ≧ 300 張會擴大 MDD（-30.94% / -34.33%），因此預設不設限，僅供部位規模評估。",
+          kw: "股本膨脹 稀釋 3年 CAPITAL_DILUTION_3Y 市值 20日均量 流動性",
+        },
+        {
+          title: "11 道消去法 10 年回測實證取捨（已否決項目）",
+          def: "① 否決「建中生」高價股（Top 30%–40%）：疊加甜蜜點全期年化僅 +1.64%、MDD 崩至 -78.02%（OOS +9.45% / MDD -57.05%）；② 否決強制 OCF/淨利 ≧ 100%；③ 否決單季 AR 驟降 ≧ 20%（改採連 2 季）；④ 新掛牌 < 2 年股在 IS 表現偏弱，改採「排除新股」選配按鈕與黃色標籤提示。",
+          kw: "否決 建中生 高價股 11道消去法 -78% 回測 新股 IPO",
         },
       ],
     },
